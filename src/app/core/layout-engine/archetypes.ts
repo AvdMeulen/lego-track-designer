@@ -18,9 +18,10 @@ import {
   spliceCrossing,
   spliceCrossover,
   spliceRouteSwitchPair,
+  stretchUTurns,
   switchQueueFrom,
 } from './sculpt';
-import { buildRoomField, RoomField, SequenceStep, TrackState } from './state';
+import { buildRoomField, roomCoverage, RoomField, SequenceStep, TrackState } from './state';
 import { TopologyPlan } from './topology';
 
 export interface ArchetypeContext {
@@ -151,8 +152,8 @@ function finishArchetype(
   ctx: ArchetypeContext,
   options: { skipSpecials?: boolean; skipParking?: boolean; sculptRounds?: number } = {},
 ): TrackState {
-  // Always give finishArchetype at least 360ms even if core routing ran close to its budget.
-  const finishDeadline = Math.max(ctx.deadline, Date.now() + 360);
+  // Always give finishArchetype at least 420ms even if core routing ran close to its budget.
+  const finishDeadline = Math.max(ctx.deadline, Date.now() + 420);
   const sCtx: SculptContext = {
     random: ctx.random,
     deadline: finishDeadline,
@@ -161,11 +162,23 @@ function finishArchetype(
   const res = parkReserves(ctx.plan);
   let cur = state;
 
+  // Reserve extra straights/curves during pre-sculpt if unplaced crossover/route switches still need splicing.
+  const needXo = !options.skipSpecials && cur.remaining('double-crossover') > 0;
+  const needSwPair = !options.skipSpecials && switchQueueFrom(cur).length - res.sw >= 2;
+  const preResS = res.s + (needXo ? 4 : 0) + (needSwPair ? 4 : 0);
+  const preResC = res.c + (needXo ? 16 : 0) + (needSwPair ? 8 : 0);
+
+  // Pass 1 (O(1) straight-preserving): Stretch U-turns into empty room wings BEFORE splicing specials,
+  // creating longer straight runs so crossovers & route switches splice cleanly across the whole room!
+  if (cur.nonSidingOpenPorts().length === 0 && Date.now() < finishDeadline - 140) {
+    cur = stretchUTurns(cur, sCtx, preResS, 4);
+  }
+
   if (!options.skipSpecials && cur.nonSidingOpenPorts().length === 0) {
-    if (cur.remaining('double-crossover') > 0 && Date.now() < finishDeadline - 120) {
+    if (cur.remaining('double-crossover') > 0 && Date.now() < finishDeadline - 100) {
       cur = spliceCrossover(cur, sCtx, res.s, res.c);
     }
-    if (cur.remaining('crossing-90') > 0 && Date.now() < finishDeadline - 120) {
+    if (cur.remaining('crossing-90') > 0 && Date.now() < finishDeadline - 100) {
       cur = spliceCrossing(cur, sCtx, res.s, res.c);
     }
     if (switchQueueFrom(cur).length - res.sw >= 2) {
@@ -180,8 +193,9 @@ function finishArchetype(
     }
   }
 
-  if (cur.nonSidingOpenPorts().length === 0 && Date.now() < finishDeadline - 60) {
-    cur = sculptClosedLayout(cur, sCtx, res.s, res.c, options.sculptRounds ?? 7);
+  // Pass 2: Burn remaining straights & curves into waves, bays, lobes, and uncovered floor expansions!
+  if (cur.nonSidingOpenPorts().length === 0 && Date.now() < finishDeadline - 40) {
+    cur = sculptClosedLayout(cur, sCtx, res.s, res.c, Math.max(10, options.sculptRounds ?? 12));
   }
 
   // Retry any still-unplaced crossover/switches after sculpting freed/rearranged straights.
@@ -342,85 +356,149 @@ function tryConcentricDoubleTrack(
     configs.reverse();
   }
 
+  // Fast greedy asymmetric probing for independent (wR, wL, depth) so each wing stretches wall-to-wall!
+  const buildWingSeq = (wR: number, wL: number, d: number, sign: 1 | -1): SequenceStep[] => {
+    const seq: SequenceStep[] = [];
+    pushStraights(seq, wR);
+    pushCurves(seq, 4, sign);
+    pushStraights(seq, d);
+    pushCurves(seq, 4, sign);
+    pushStraights(seq, 3 + wR + wL);
+    pushCurves(seq, 4, sign);
+    pushStraights(seq, d);
+    pushCurves(seq, 4, sign);
+    pushStraights(seq, wL);
+    return seq;
+  };
+
+  let bestState: TrackState | null = null;
+  let bestMetric = -Infinity;
+
   for (const cfg of configs) {
-    // Try generous inner depths & extra lengths (larger rings feel grander in a room!)
     const maxDepth = Math.min(10, Math.floor((availS - 12) / 4));
-    const depths = [maxDepth, Math.max(2, Math.floor(maxDepth * 0.65)), 4, 2, 1, 0].filter(
+    const sideSteps = [12, 9, 7, 5, 3, 2, 1, 0];
+    const depthSteps = [maxDepth, Math.max(2, Math.floor(maxDepth * 0.65)), 4, 2, 1, 0].filter(
       (v, i, arr) => v >= 0 && arr.indexOf(v) === i,
     );
-    const wings = [4, 2, 6, 0, 1];
-    for (const wing of wings) {
-      for (const depth of depths) {
-        // Inner: wing*S + 4C + depth*S + 4C + (3 + 2*wing)*S + 4C + depth*S + 4C + wing*S
-        // Outer: (wing+1)*S + 4C + (depth+2)*S + 4C + (3 + 2*wing + 2)*S + 4C + (depth+2)*S + 4C + (wing+1)*S
-        const innerS = 2 * wing + 2 * depth + (3 + 2 * wing);
-        const outerS = 2 * (wing + 1) + 2 * (depth + 2) + (3 + 2 * wing + 2);
-        if (innerS + outerS > availS) {
-          continue;
-        }
-        const innerSeq: SequenceStep[] = [];
-        pushStraights(innerSeq, wing);
-        pushCurves(innerSeq, 4, cfg.sign);
-        pushStraights(innerSeq, depth);
-        pushCurves(innerSeq, 4, cfg.sign);
-        pushStraights(innerSeq, 3 + 2 * wing);
-        pushCurves(innerSeq, 4, cfg.sign);
-        pushStraights(innerSeq, depth);
-        pushCurves(innerSeq, 4, cfg.sign);
-        pushStraights(innerSeq, wing);
 
-        const placedInner = base.trySequence(cfg.innerStart, innerSeq, 'dt', cfg.innerEnd);
-        if (!placedInner || !placedInner.closedTarget) {
-          continue;
-        }
-        const liveOutStart = placedInner.state.livePort(cfg.outerStart);
-        const liveOutEnd = placedInner.state.livePort(cfg.outerEnd);
-        if (!liveOutStart || !liveOutEnd) {
-          continue;
-        }
+    const tryCombo = (wR: number, wL: number, depth: number): TrackState | null => {
+      const innerS = 2 * (wR + wL) + 2 * depth + 3;
+      const outerS = 2 * (wR + wL + 2) + 2 * (depth + 2) + 5;
+      if (innerS + outerS > availS) {
+        return null;
+      }
+      const placedInner = base.trySequence(cfg.innerStart, buildWingSeq(wR, wL, depth, cfg.sign), 'dt', cfg.innerEnd);
+      if (!placedInner || !placedInner.closedTarget) {
+        return null;
+      }
+      const liveOutStart = placedInner.state.livePort(cfg.outerStart);
+      const liveOutEnd = placedInner.state.livePort(cfg.outerEnd);
+      if (!liveOutStart || !liveOutEnd) {
+        return null;
+      }
+      const placedOuter = placedInner.state.trySequence(
+        liveOutStart,
+        buildWingSeq(wR + 1, wL + 1, depth + 2, cfg.sign),
+        'dt',
+        liveOutEnd,
+      );
+      if (!placedOuter || !placedOuter.closedTarget || placedOuter.state.nonSidingOpenPorts().length !== 0) {
+        return null;
+      }
+      return placedOuter.state;
+    };
 
-        // First try routing the outer track through uncovered zones (e.g. L-arm!), else exact parallel ring!
-        const tourOut = cyclicZoneTour(ctx, { x: base.parts[0].x, y: base.parts[0].y }, liveOutStart, 2);
-        if (tourOut.length >= 1 && ctx.random() < 0.78) {
-          const scenicOuter = routeBetween(placedInner.state, liveOutStart, liveOutEnd, {
-            profile: 'wide',
-            prefix: 'dt',
-            waypoints: tourOut,
-            minParts: 24,
-            targetParts: 48,
-            maxParts: 72,
-            reserveStraights: res.s,
-            reserveCurves: res.c,
-            beamWidth: 26,
-            maxDepth: 17,
-            deadline: Math.min(ctx.deadline - 200, Date.now() + 240),
-            random: ctx.random,
-            roomField: ctx.roomField,
-          });
-          if (scenicOuter && scenicOuter.nonSidingOpenPorts().length === 0) {
-            return scenicOuter;
+    // Quick feasibility check on smallest ring (0, 0, 0).
+    if (!tryCombo(0, 0, 0)) {
+      continue;
+    }
+
+    // Probe widest right wing, then left wing, then depth (and reverse order) in O(20) checks!
+    let bestWR = 0;
+    for (const wR of sideSteps) {
+      if (tryCombo(wR, 0, 0)) {
+        bestWR = wR;
+        break;
+      }
+    }
+    let bestWL = 0;
+    for (const wL of sideSteps) {
+      if (tryCombo(bestWR, wL, 0)) {
+        bestWL = wL;
+        break;
+      }
+    }
+    let bestWL2 = 0;
+    for (const wL of sideSteps) {
+      if (tryCombo(0, wL, 0)) {
+        bestWL2 = wL;
+        break;
+      }
+    }
+    let bestWR2 = 0;
+    for (const wR of sideSteps) {
+      if (tryCombo(wR, bestWL2, 0)) {
+        bestWR2 = wR;
+        break;
+      }
+    }
+
+    const wingPairs: Array<[number, number]> = [
+      [bestWR, bestWL],
+      [bestWR2, bestWL2],
+      [Math.floor(bestWR * 0.6), Math.floor(bestWL * 0.6)],
+      [0, 0],
+    ];
+    for (const [wR, wL] of wingPairs) {
+      for (const depth of depthSteps) {
+        const placed = tryCombo(wR, wL, depth);
+        if (!placed) {
+          continue;
+        }
+        const cov = ctx.roomField ? roomCoverage(placed.parts, ctx.roomField, 68) : 0;
+        const metric = cov * 300 + placed.parts.length;
+        if (metric > bestMetric) {
+          bestMetric = metric;
+          bestState = placed;
+        }
+        break;
+      }
+    }
+
+    // Also try scenic routed outer loop around the best inner ring so L-arms get visited!
+    const bestInner = base.trySequence(cfg.innerStart, buildWingSeq(Math.min(bestWR, 4), Math.min(bestWL, 4), 2, cfg.sign), 'dt', cfg.innerEnd);
+    if (bestInner && bestInner.closedTarget) {
+      const liveOutStart = bestInner.state.livePort(cfg.outerStart);
+      const liveOutEnd = bestInner.state.livePort(cfg.outerEnd);
+      const tourOut = liveOutStart ? cyclicZoneTour(ctx, { x: base.parts[0].x, y: base.parts[0].y }, liveOutStart, 2) : [];
+      if (liveOutStart && liveOutEnd && tourOut.length >= 1 && ctx.random() < 0.72) {
+        const scenicOuter = routeBetween(bestInner.state, liveOutStart, liveOutEnd, {
+          profile: 'wide',
+          prefix: 'dt',
+          waypoints: tourOut,
+          minParts: 24,
+          targetParts: 56,
+          maxParts: 80,
+          reserveStraights: res.s,
+          reserveCurves: res.c,
+          beamWidth: 26,
+          maxDepth: 17,
+          deadline: Math.min(ctx.deadline - 200, Date.now() + 220),
+          random: ctx.random,
+          roomField: ctx.roomField,
+        });
+        if (scenicOuter && scenicOuter.nonSidingOpenPorts().length === 0) {
+          const cov = ctx.roomField ? roomCoverage(scenicOuter.parts, ctx.roomField, 68) : 0;
+          const metric = cov * 300 + scenicOuter.parts.length;
+          if (metric > bestMetric) {
+            bestMetric = metric;
+            bestState = scenicOuter;
           }
-        }
-
-        const outerSeq: SequenceStep[] = [];
-        pushStraights(outerSeq, wing + 1);
-        pushCurves(outerSeq, 4, cfg.sign);
-        pushStraights(outerSeq, depth + 2);
-        pushCurves(outerSeq, 4, cfg.sign);
-        pushStraights(outerSeq, 3 + 2 * wing + 2);
-        pushCurves(outerSeq, 4, cfg.sign);
-        pushStraights(outerSeq, depth + 2);
-        pushCurves(outerSeq, 4, cfg.sign);
-        pushStraights(outerSeq, wing + 1);
-
-        const placedOuter = placedInner.state.trySequence(liveOutStart, outerSeq, 'dt', liveOutEnd);
-        if (placedOuter && placedOuter.closedTarget && placedOuter.state.nonSidingOpenPorts().length === 0) {
-          return placedOuter.state;
         }
       }
     }
   }
-  return null;
+  return bestState;
 }
 
 // ---------------------------------------------------------------------------
@@ -482,10 +560,14 @@ export function buildTwinLoops(
   if ((inventory['crossing-90'] ?? 0) > 0) hubKinds.push('crossing-90');
   if ((inventory['double-crossover'] ?? 0) > 0) hubKinds.push('double-crossover');
 
+  let bestButterfly: TrackState | null = null;
+  let bestButterflyScore = -Infinity;
+  let butterflyHits = 0;
+
   for (const hubId of hubKinds) {
     for (const pose of poses.slice(0, 14)) {
       if (Date.now() >= ctx.deadline - 260) {
-        return null;
+        break;
       }
       const seeded = placeAnchorPart(inventory, hubId, pose.anchor, pose.rot, 'tl', ctx);
       if (!seeded) {
@@ -497,10 +579,21 @@ export function buildTwinLoops(
         const c = seeded.ports.find((p) => p.id === 'c')!;
         const d = seeded.ports.find((p) => p.id === 'd')!;
 
-        // Fast exact butterfly twin-loops: Wing 1 on -Y side (a<->b), Wing 2 on +Y side (c<->d)!
-        const butterfly = tryButterflyTwinLoops(seeded.state, a, b, c, d, pose.anchor, ctx, res);
+        // Fast O(1) exact asymmetric butterfly twin-loops: compare up to 8 hub poses (< 40ms total!)
+        // so we pick the widest room-spanning hub instead of getting trapped next to furniture!
+        const butterfly = tryButterflyTwinLoops(seeded.state, a, b, c, d, ctx, res);
         if (butterfly) {
-          return finishArchetype(butterfly, ctx, { sculptRounds: 10 });
+          const cov = ctx.roomField ? roomCoverage(butterfly.parts, ctx.roomField, 68) : 0;
+          const metric = cov * 450 + butterfly.parts.length;
+          if (metric > bestButterflyScore) {
+            bestButterflyScore = metric;
+            bestButterfly = butterfly;
+          }
+          butterflyHits += 1;
+          if (!ctx.roomField || cov >= 0.8 || butterflyHits >= 8) {
+            return finishArchetype(bestButterfly!, ctx, { sculptRounds: 12 });
+          }
+          continue;
         }
 
         // Routed butterfly fallback (curves strictly away on opposite sides so Loop 1 never cages Loop 2)
@@ -596,19 +689,119 @@ export function buildTwinLoops(
           roomField: ctx.roomField,
         });
         if (loop2 && loop2.nonSidingOpenPorts().length === 0) {
-          return finishArchetype(loop2, ctx, { sculptRounds: 6 });
+          return finishArchetype(loop2, ctx, { sculptRounds: 10 });
         }
       }
     }
   }
 
+  if (bestButterfly) {
+    return finishArchetype(bestButterfly, ctx, { sculptRounds: 12 });
+  }
   return null;
 }
 
 /**
- * O(1) exact butterfly / twin-wing loops on opposite sides of a double-crossover:
- * Wing 1 (a<->b) loops into -Y; Wing 2 (c<->d) loops into +Y!
- * Optionally routes Wing 2 organically through uncovered room bays for dramatic asymmetry.
+ * Fast greedy O(1) exact asymmetric wing on a double-crossover side (~25 checks, < 5ms!):
+ * Independently probes max `wR`, `wL`, and `depth` so wings stretch wall-to-wall on BOTH sides!
+ */
+function bestExactWing(
+  state: TrackState,
+  start: WorldPort,
+  end: WorldPort,
+  sign: 1 | -1,
+  maxStraights: number,
+  ctx: ArchetypeContext,
+): TrackState | null {
+  const tryWing = (wR: number, wL: number, d: number): TrackState | null => {
+    const needS = 2 * (wR + wL) + 2 * d + 3;
+    if (needS > maxStraights) {
+      return null;
+    }
+    const seq: SequenceStep[] = [];
+    pushStraights(seq, wR);
+    pushCurves(seq, 4, sign);
+    pushStraights(seq, d);
+    pushCurves(seq, 4, sign);
+    pushStraights(seq, 3 + wR + wL);
+    pushCurves(seq, 4, sign);
+    pushStraights(seq, d);
+    pushCurves(seq, 4, sign);
+    pushStraights(seq, wL);
+    const placed = state.trySequence(start, seq, 'tl', end);
+    return placed && placed.closedTarget ? placed.state : null;
+  };
+
+  if (!tryWing(0, 0, 0)) {
+    return null;
+  }
+
+  const sideVals = [14, 11, 8, 6, 4, 2, 1, 0];
+  const depthVals = [8, 6, 4, 3, 2, 1, 0];
+
+  // Probe Order 1: max wR first, then max wL
+  let r1 = 0;
+  for (const wR of sideVals) {
+    if (tryWing(wR, 0, 0)) {
+      r1 = wR;
+      break;
+    }
+  }
+  let l1 = 0;
+  for (const wL of sideVals) {
+    if (tryWing(r1, wL, 0)) {
+      l1 = wL;
+      break;
+    }
+  }
+
+  // Probe Order 2: max wL first, then max wR
+  let l2 = 0;
+  for (const wL of sideVals) {
+    if (tryWing(0, wL, 0)) {
+      l2 = wL;
+      break;
+    }
+  }
+  let r2 = 0;
+  for (const wR of sideVals) {
+    if (tryWing(wR, l2, 0)) {
+      r2 = wR;
+      break;
+    }
+  }
+
+  const candidates: Array<[number, number]> = [
+    [r1, l1],
+    [r2, l2],
+    [Math.floor(r1 * 0.6), Math.floor(l1 * 0.6)],
+    [0, 0],
+  ];
+
+  let best: TrackState | null = null;
+  let bestScore = -Infinity;
+  for (const [wR, wL] of candidates) {
+    for (const d of depthVals) {
+      const placed = tryWing(wR, wL, d);
+      if (!placed) {
+        continue;
+      }
+      const cov = ctx.roomField ? roomCoverage(placed.parts, ctx.roomField, 68) : 0;
+      const sc = cov * 350 + (placed.parts.length - state.parts.length) * 2;
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = placed;
+      }
+      break;
+    }
+  }
+  return best;
+}
+
+/**
+ * O(1) exact asymmetric butterfly / twin-wing loops on opposite sides of a double-crossover:
+ * Wing 1 (a<->b) loops into -Y; Wing 2 (c<->d) loops into +Y, each stretching independently
+ * to the left/right walls and L-arms in < 5ms!
  */
 function tryButterflyTwinLoops(
   base: TrackState,
@@ -616,7 +809,6 @@ function tryButterflyTwinLoops(
   b: WorldPort,
   c: WorldPort,
   d: WorldPort,
-  anchor: Point,
   ctx: ArchetypeContext,
   res: { s: number; c: number },
 ): TrackState | null {
@@ -626,86 +818,20 @@ function tryButterflyTwinLoops(
     return null;
   }
 
-  const wingChoices = [4, 3, 2, 1, 0];
-  const depthChoices = [6, 4, 3, 2, 1, 0];
-
-  for (const w1 of wingChoices) {
-    for (const d1 of depthChoices) {
-      const s1 = 4 * w1 + 2 * d1 + 3;
-      if (s1 + 3 > availS) continue;
-      // From port 'b' (heading 0°), turning -1 (curve port 'b') curves toward -Y (away from c/d at y=+16)!
-      const seq1: SequenceStep[] = [];
-      pushStraights(seq1, w1);
-      pushCurves(seq1, 4, -1);
-      pushStraights(seq1, d1);
-      pushCurves(seq1, 4, -1);
-      pushStraights(seq1, 3 + 2 * w1);
-      pushCurves(seq1, 4, -1);
-      pushStraights(seq1, d1);
-      pushCurves(seq1, 4, -1);
-      pushStraights(seq1, w1);
-
-      const placed1 = base.trySequence(b, seq1, 'tl', a);
-      if (!placed1 || !placed1.closedTarget) {
-        continue;
-      }
-      const liveC = placed1.state.livePort(c);
-      const liveD = placed1.state.livePort(d);
-      if (!liveC || !liveD) {
-        continue;
-      }
-
-      // First try routing Wing 2 organically through the farthest uncovered zones (e.g. right L-arm!)
-      const farZones = zoneWaypoints(ctx, anchor).filter((z) => distance(z, anchor) > 64);
-      const tour2 = farZones.length > 0 ? farZones.slice(0, 2) : cyclicZoneTour(ctx, anchor, liveD, 2);
-      if (tour2.length > 0) {
-        const kick2: SequenceStep[] = [];
-        pushCurves(kick2, 2, 1); // From 'd' (heading 0°), +1 turns toward +Y (away from Wing 1!)
-        const k2 = placed1.state.trySequence(liveD, kick2, 'tl');
-        const routed2 = routeBetween(k2 ? k2.state : placed1.state, k2 ? k2.head : liveD, liveC, {
-          profile: 'curvy',
-          prefix: 'tl',
-          waypoints: tour2,
-          minParts: 20,
-          targetParts: 48,
-          maxParts: 72,
-          reserveStraights: res.s,
-          reserveCurves: res.c,
-          beamWidth: 26,
-          maxDepth: 18,
-          deadline: Math.min(ctx.deadline - 180, Date.now() + 260),
-          random: ctx.random,
-          roomField: ctx.roomField,
-        });
-        if (routed2 && routed2.nonSidingOpenPorts().length === 0) {
-          return routed2;
-        }
-      }
-
-      // Else place exact matching Wing 2 into +Y (largest fit first)!
-      for (const w2 of [4, 3, w1, 2, 1, 0]) {
-        for (const d2 of [6, 4, d1, 2, 1, 0]) {
-          const s2 = 4 * w2 + 2 * d2 + 3;
-          if (s1 + s2 > availS) continue;
-          const seq2: SequenceStep[] = [];
-          pushStraights(seq2, w2);
-          pushCurves(seq2, 4, 1); // From 'd' (0°), +1 turns toward +Y!
-          pushStraights(seq2, d2);
-          pushCurves(seq2, 4, 1);
-          pushStraights(seq2, 3 + 2 * w2);
-          pushCurves(seq2, 4, 1);
-          pushStraights(seq2, d2);
-          pushCurves(seq2, 4, 1);
-          pushStraights(seq2, w2);
-          const placed2 = placed1.state.trySequence(liveD, seq2, 'tl', liveC);
-          if (placed2 && placed2.closedTarget && placed2.state.nonSidingOpenPorts().length === 0) {
-            return placed2.state;
-          }
-        }
-      }
-    }
+  // Reserve enough straights for Wing 2 (~40% of straight stock) while letting Wing 1 span wide!
+  const budget1 = Math.max(10, Math.floor(availS * 0.6));
+  const wing1 = bestExactWing(base, b, a, -1, budget1, ctx);
+  if (!wing1) {
+    return null;
   }
-  return null;
+  const liveC = wing1.livePort(c);
+  const liveD = wing1.livePort(d);
+  if (!liveC || !liveD) {
+    return null;
+  }
+
+  const remS = Math.max(0, wing1.remaining('straight-16') - res.s);
+  return bestExactWing(wing1, liveD, liveC, 1, remS, ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -1176,8 +1302,8 @@ export function buildReversingBranch(
 
   // Mode B: Dramatic Dogbone / Twin-Bulb circuit (0.000 exact closure, burns 24-32 curves in the bulbs!)
   const ks: Array<1 | 2> = curves >= 32 ? [2, 1] : [1];
-  const waists = [6, 8, 4, 10, 3, 2].filter((w) => w * 2 <= Math.max(0, straights - res.s));
-  const stretches = [2, 1, 0, 3];
+  const waists = [14, 12, 10, 8, 6, 4, 3, 2].filter((w) => w * 2 <= Math.max(0, straights - res.s));
+  const stretches = [3, 2, 1, 0];
 
   for (const k of ks) {
     if (16 + 8 * k > curves - res.c) {

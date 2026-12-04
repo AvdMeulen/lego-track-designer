@@ -8,7 +8,15 @@ import {
   worldPorts,
 } from './geometry';
 import { pushCurves, pushStraights, routeBetween, RouteProfile } from './router';
-import { farthestUncoveredCell, partsCentroid, RoomField, SequenceStep, TrackState } from './state';
+import {
+  farthestUncoveredCell,
+  partsCentroid,
+  roomCoverage,
+  RoomField,
+  SequenceStep,
+  TrackState,
+  uncoveredTargets,
+} from './state';
 
 export interface SculptContext {
   random: () => number;
@@ -427,16 +435,38 @@ export function spliceRouteSwitchPair(
 }
 
 /**
- * Topology-preserving sculpting: spends remaining curves & straights to make the layout
- * curvier, reach empty room bays (like an unvisited L-arm), and eliminate boxy runs
- * without ever breaking closure.
+ * Fast O(1) pre-pass: stretches 180° U-turns outward into empty room wings / L-arms
+ * BEFORE switches & crossovers are spliced (adds straight runs without consuming curves!).
+ */
+export function stretchUTurns(
+  state: TrackState,
+  ctx: SculptContext,
+  reserveStraights = 0,
+  maxPasses = 4,
+): TrackState {
+  let current = state;
+  const openTarget = current.nonSidingOpenPorts().length;
+  for (let i = 0; i < maxPasses && Date.now() < ctx.deadline - 40; i += 1) {
+    const next = tryUTurnStretch(current, ctx, reserveStraights, openTarget);
+    if (!next) {
+      break;
+    }
+    current = next;
+  }
+  return current;
+}
+
+/**
+ * Topology-preserving sculpting: spends remaining curves & straights to fill empty room space
+ * (using fast exact O(1) U-turn stretches, deep bays, corner lobes, and curve waves plus routed
+ * expansions into uncovered zones) without ever breaking closure.
  */
 export function sculptClosedLayout(
   state: TrackState,
   ctx: SculptContext,
   reserveStraights = 0,
   reserveCurves = 0,
-  maxRounds = 6,
+  maxRounds = 12,
 ): TrackState {
   let current = state;
   const openTarget = current.nonSidingOpenPorts().length;
@@ -444,24 +474,43 @@ export function sculptClosedLayout(
   for (let round = 0; round < maxRounds && Date.now() < ctx.deadline - 40; round += 1) {
     const availS = Math.max(0, current.remaining('straight-16') - reserveStraights);
     const availC = Math.max(0, current.remaining('curve-22') - reserveCurves);
-    if (availS + availC < 6) {
+    if (availS + availC < 4) {
       break;
     }
 
     let improved = false;
 
-    // Move 1: Expand a segment into the largest uncovered floor zone FIRST (fills empty L-arms & bays!)
-    const uncovered = farthestUncoveredCell(current.parts, ctx.roomField);
-    if (uncovered && uncovered.dist > 56 && availC >= 8) {
-      const expanded = tryExpandToward(current, uncovered.cell, ctx, reserveStraights, reserveCurves, openTarget);
-      if (expanded) {
-        current = expanded;
+    // Move 1 (O(1)): Stretch any 180° U-turn outward into empty room wings / L-arms!
+    if (availS >= 2) {
+      const stretched = tryUTurnStretch(current, ctx, reserveStraights, openTarget);
+      if (stretched) {
+        current = stretched;
         improved = true;
         continue;
       }
     }
 
-    // Move 2: Pure-curve wave replacement on long straight runs (10S -> 16 curves, frees 10 straights!)
+    // Move 2 (O(1)): Push a deep rounded 90° bay out of a long straight run into uncovered floor!
+    if (availC >= 16) {
+      const deepBay = tryDeepStraightBay(current, ctx, reserveStraights, reserveCurves, openTarget);
+      if (deepBay) {
+        current = deepBay;
+        improved = true;
+        continue;
+      }
+    }
+
+    // Move 3 (O(1)): Launch a deep peninsula lobe out of any 90° corner + 5+ straights!
+    if (availC >= 8) {
+      const lobe = tryCornerLobe(current, ctx, reserveStraights, reserveCurves, openTarget);
+      if (lobe) {
+        current = lobe;
+        improved = true;
+        continue;
+      }
+    }
+
+    // Move 4 (O(1)): Pure-curve wave replacement on long straight runs (10S -> 16 curves, frees 10 straights!)
     if (availC >= 16) {
       const waved = tryPureCurveWave(current, ctx, openTarget);
       if (waved) {
@@ -471,8 +520,27 @@ export function sculptClosedLayout(
       }
     }
 
-    // Move 3: Curvy pocket/bay replacement on a straight run (uses remaining curves + straights)
-    if (availC >= 16 && availS >= 2) {
+    // Move 5: Routed expansion toward up to 3 distinct uncovered room bays / L-arms!
+    if (availC >= 8 && ctx.roomField) {
+      const targets = uncoveredTargets(current.parts, ctx.roomField, 56, 3);
+      for (const target of targets) {
+        if (Date.now() >= ctx.deadline - 40) {
+          break;
+        }
+        const expanded = tryExpandToward(current, target.cell, ctx, reserveStraights, reserveCurves, openTarget);
+        if (expanded) {
+          current = expanded;
+          improved = true;
+          break;
+        }
+      }
+      if (improved) {
+        continue;
+      }
+    }
+
+    // Move 6: Curvy pocket/bay replacement on shorter straight runs (4..10 straights)
+    if (availC >= 12 && availS >= 2) {
       const pocketed = tryCurvyBay(current, ctx, reserveStraights, reserveCurves, openTarget);
       if (pocketed) {
         current = pocketed;
@@ -486,6 +554,418 @@ export function sculptClosedLayout(
     }
   }
   return current;
+}
+
+/** Walk maximal 2-port chains of simple pieces (straight-16 / curve-22, excluding sidings). */
+function simpleChains(state: TrackState): PlacedPart[][] {
+  const simpleIds = new Set(
+    state.parts
+      .filter(
+        (p) =>
+          (p.partId === 'straight-16' || p.partId === 'curve-22') &&
+          !p.instanceId.startsWith('sid') &&
+          state.neighborsOf(p.instanceId).size === 2,
+      )
+      .map((p) => p.instanceId),
+  );
+  const visited = new Set<string>();
+  const chains: PlacedPart[][] = [];
+
+  const simpleNeighbors = (id: string): string[] =>
+    [...state.neighborsOf(id)].filter((n) => simpleIds.has(n));
+
+  // First trace open chains starting at endpoints (only 1 simple neighbor, other neighbor is a switch/crossover).
+  for (const id of simpleIds) {
+    if (visited.has(id) || simpleNeighbors(id).length === 2) {
+      continue;
+    }
+    const chain: PlacedPart[] = [];
+    let cur: string | undefined = id;
+    let prev: string | null = null;
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      const part = state.partById(cur);
+      if (part) chain.push(part);
+      const next: string | undefined = simpleNeighbors(cur).find((n) => n !== prev);
+      prev = cur;
+      cur = next;
+    }
+    if (chain.length >= 6) {
+      chains.push(chain);
+    }
+  }
+
+  // Then trace pure closed simple loops (every node has 2 simple neighbors).
+  for (const id of simpleIds) {
+    if (visited.has(id)) {
+      continue;
+    }
+    const chain: PlacedPart[] = [];
+    let cur: string | undefined = id;
+    let prev: string | null = null;
+    while (cur && !visited.has(cur)) {
+      visited.add(cur);
+      const part = state.partById(cur);
+      if (part) chain.push(part);
+      const next: string | undefined = simpleNeighbors(cur).find((n) => n !== prev);
+      prev = cur;
+      cur = next;
+    }
+    if (chain.length >= 8) {
+      // Duplicate head pieces at tail so wrap-around U-turns/corners are found cleanly.
+      chains.push([...chain, ...chain.slice(0, Math.min(12, chain.length - 1))]);
+    }
+  }
+  return chains;
+}
+
+/**
+ * O(1) exact 180° U-turn extension:
+ * Replaces `[4C + M*S + 4C]` with `[K*S + 4C + M*S + 4C + K*S]` (0.000-stud exact, 0 extra curves!),
+ * stretching loop wings wall-to-wall into empty room space and L-arms.
+ */
+function tryUTurnStretch(
+  state: TrackState,
+  ctx: SculptContext,
+  reserveS: number,
+  openTarget: number,
+): TrackState | null {
+  const availS = Math.max(0, state.remaining('straight-16') - reserveS);
+  const maxK = Math.min(14, Math.floor(availS / 2));
+  if (maxK < 1) {
+    return null;
+  }
+
+  const baseCov = ctx.roomField ? roomCoverage(state.parts, ctx.roomField, 68) : 0;
+  const targets = ctx.roomField ? uncoveredTargets(state.parts, ctx.roomField, 48, 4) : [];
+
+  interface UTurnCandidate {
+    span: PlacedPart[];
+    m: number;
+    score: number;
+  }
+  const candidates: UTurnCandidate[] = [];
+  const seenKey = new Set<string>();
+
+  for (const chain of simpleChains(state)) {
+    for (let i = 0; i + 8 <= chain.length; i += 1) {
+      if (
+        chain[i].partId !== 'curve-22' ||
+        chain[i + 1].partId !== 'curve-22' ||
+        chain[i + 2].partId !== 'curve-22' ||
+        chain[i + 3].partId !== 'curve-22'
+      ) {
+        continue;
+      }
+      let m = 0;
+      while (i + 4 + m < chain.length && m <= 10 && chain[i + 4 + m].partId === 'straight-16') {
+        m += 1;
+      }
+      if (i + 8 + m > chain.length) {
+        continue;
+      }
+      if (
+        chain[i + 4 + m].partId !== 'curve-22' ||
+        chain[i + 5 + m].partId !== 'curve-22' ||
+        chain[i + 6 + m].partId !== 'curve-22' ||
+        chain[i + 7 + m].partId !== 'curve-22'
+      ) {
+        continue;
+      }
+      const span = chain.slice(i, i + 8 + m);
+      const uniqueIds = new Set(span.map((p) => p.instanceId));
+      if (uniqueIds.size !== span.length) {
+        continue;
+      }
+      const key = [...uniqueIds].sort().join(',');
+      if (seenKey.has(key)) {
+        continue;
+      }
+      seenKey.add(key);
+
+      const mid = span[Math.floor(span.length / 2)];
+      // Score higher when an uncovered room target sits near/ahead of this U-turn!
+      let score = ctx.random() * 10;
+      if (targets.length > 0) {
+        const minD = targets.reduce((best, t) => Math.min(best, distance(mid, t.cell)), Infinity);
+        score += Math.max(0, 320 - minD);
+      } else {
+        score += m * 4;
+      }
+      candidates.push({ span, m, score });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+
+  let bestState: TrackState | null = null;
+  let bestGain = -Infinity;
+
+  for (const cand of candidates.slice(0, 8)) {
+    if (Date.now() >= ctx.deadline - 30) {
+      break;
+    }
+    const without = state.withoutIds(new Set(cand.span.map((p) => p.instanceId)));
+    const exposed = spanExposedPorts(without, cand.span);
+    if (exposed.length !== 2) {
+      continue;
+    }
+    // True 180° U-turn: both exposed ports face the EXACT same outward direction!
+    if (headingDelta(exposed[0].heading, exposed[1].heading) > 2) {
+      continue;
+    }
+    // Determine turn sign from cross product of exposed[0] heading and vector to exposed[1].
+    const rad = (exposed[0].heading * Math.PI) / 180;
+    const dx = exposed[1].x - exposed[0].x;
+    const dy = exposed[1].y - exposed[0].y;
+    const cross = Math.cos(rad) * dy - Math.sin(rad) * dx;
+    const sign: 1 | -1 = cross >= 0 ? 1 : -1;
+
+    // Try largest K first so the wing shoots all the way to the wall/obstacle in one shot!
+    const kSteps = [...new Set([maxK, Math.floor(maxK * 0.75), Math.floor(maxK * 0.5), 6, 4, 3, 2, 1])].filter(
+      (k) => k >= 1 && k <= maxK,
+    );
+    for (const k of kSteps) {
+      const seq: SequenceStep[] = [];
+      pushStraights(seq, k);
+      pushCurves(seq, 4, sign);
+      pushStraights(seq, cand.m);
+      pushCurves(seq, 4, sign);
+      pushStraights(seq, k);
+
+      const placed = without.trySequence(exposed[0], seq, 'sc', exposed[1]);
+      if (!placed || !placed.closedTarget || placed.state.nonSidingOpenPorts().length !== openTarget) {
+        continue;
+      }
+      const newCov = ctx.roomField ? roomCoverage(placed.state.parts, ctx.roomField, 68) : 0;
+      const gain = (newCov - baseCov) * 1000 + k * 6;
+      if (gain > bestGain && (!ctx.roomField || newCov > baseCov + 0.008 || k >= 2)) {
+        bestGain = gain;
+        bestState = placed.state;
+      }
+      break; // Largest valid K for this U-turn found!
+    }
+  }
+  return bestState;
+}
+
+/**
+ * O(1) exact deep 90° bay on any straight run of length >= 10:
+ * Replaces `(10 + M)` straights with `4C(s) + K*S + 4C(-s) + M*S + 4C(-s) + K*S + 4C(s)`,
+ * burning 16 curves and pushing up to `80 + 16*K` studs into empty room space!
+ */
+function tryDeepStraightBay(
+  state: TrackState,
+  ctx: SculptContext,
+  reserveS: number,
+  reserveC: number,
+  openTarget: number,
+): TrackState | null {
+  const availS = Math.max(0, state.remaining('straight-16') - reserveS);
+  const availC = Math.max(0, state.remaining('curve-22') - reserveC);
+  if (availC < 16) {
+    return null;
+  }
+  const runs = colinearStraightRuns(state)
+    .filter((r) => r.length >= 10)
+    .sort((a, b) => b.length - a.length);
+  if (runs.length === 0) {
+    return null;
+  }
+
+  const baseCov = ctx.roomField ? roomCoverage(state.parts, ctx.roomField, 68) : 0;
+  const targets = ctx.roomField ? uncoveredTargets(state.parts, ctx.roomField, 48, 3) : [];
+  // Net straights = 2*k - 10, so k <= floor((availS + 10) / 2)!
+  const maxK = Math.min(12, Math.floor((availS + 10) / 2));
+  if (maxK < 1) {
+    return null;
+  }
+
+  let bestState: TrackState | null = null;
+  let bestGain = -Infinity;
+
+  for (const run of runs.slice(0, 5)) {
+    const mChoices = [...new Set([Math.min(4, run.length - 10), Math.min(2, run.length - 10), 0])].filter(
+      (m) => m >= 0 && 10 + m <= run.length,
+    );
+    for (const m of mChoices) {
+      const spanLen = 10 + m;
+      const from = Math.floor((run.length - spanLen) / 2);
+      const span = run.slice(from, from + spanLen);
+      const without = state.withoutIds(new Set(span.map((p) => p.instanceId)));
+      const exposed = spanExposedPorts(without, span);
+      if (exposed.length !== 2) {
+        continue;
+      }
+      // Prefer the side facing the nearest uncovered room target!
+      const signs: Array<1 | -1> = [1, -1];
+      if (targets.length > 0) {
+        const rad = (exposed[0].heading * Math.PI) / 180;
+        const near = targets[0].cell;
+        const cross = Math.cos(rad) * (near.y - exposed[0].y) - Math.sin(rad) * (near.x - exposed[0].x);
+        if (cross < 0) signs.reverse();
+      } else if (ctx.random() < 0.5) {
+        signs.reverse();
+      }
+
+      const kSteps = [...new Set([maxK, Math.floor(maxK * 0.7), 6, 4, 3, 2, 1])].filter(
+        (k) => k >= 1 && k <= maxK,
+      );
+      for (const sign of signs) {
+        const other: 1 | -1 = sign === 1 ? -1 : 1;
+        for (const k of kSteps) {
+          const seq: SequenceStep[] = [];
+          pushCurves(seq, 4, sign);
+          pushStraights(seq, k);
+          pushCurves(seq, 4, other);
+          pushStraights(seq, m);
+          pushCurves(seq, 4, other);
+          pushStraights(seq, k);
+          pushCurves(seq, 4, sign);
+          const placed = without.trySequence(exposed[0], seq, 'sc', exposed[1]);
+          if (!placed || !placed.closedTarget || placed.state.nonSidingOpenPorts().length !== openTarget) {
+            continue;
+          }
+          const newCov = ctx.roomField ? roomCoverage(placed.state.parts, ctx.roomField, 68) : 0;
+          const gain = (newCov - baseCov) * 1000 + k * 8 + 16;
+          if (gain > bestGain) {
+            bestGain = gain;
+            bestState = placed.state;
+          }
+          break;
+        }
+      }
+      if (bestState && bestGain > 60) {
+        return bestState;
+      }
+    }
+  }
+  return bestState;
+}
+
+/**
+ * O(1) exact corner peninsula lobe:
+ * Replaces `[4C(s) + (5+M)*S]` with `[K*S + 4C(s) + M*S + 4C(s) + (K-5)*S + 4C(-s)]` (K >= 5),
+ * launching a `16*K`-stud arm straight out of any 90° corner into an empty room bay!
+ */
+function tryCornerLobe(
+  state: TrackState,
+  ctx: SculptContext,
+  reserveS: number,
+  reserveC: number,
+  openTarget: number,
+): TrackState | null {
+  const availS = Math.max(0, state.remaining('straight-16') - reserveS);
+  const availC = Math.max(0, state.remaining('curve-22') - reserveC);
+  if (availC < 8) {
+    return null;
+  }
+  const maxK = Math.min(13, Math.floor((availS + 10) / 2));
+  if (maxK < 5) {
+    return null;
+  }
+
+  const baseCov = ctx.roomField ? roomCoverage(state.parts, ctx.roomField, 68) : 0;
+  const targets = ctx.roomField ? uncoveredTargets(state.parts, ctx.roomField, 52, 3) : [];
+  if (ctx.roomField && targets.length === 0 && availC < 20) {
+    return null;
+  }
+
+  let bestState: TrackState | null = null;
+  let bestGain = -Infinity;
+  const seen = new Set<string>();
+
+  for (const chain of simpleChains(state)) {
+    for (let i = 0; i + 9 <= chain.length; i += 1) {
+      // Check both orientations: [4C + 5S] or [5S + 4C]
+      const curvesFirst =
+        chain[i].partId === 'curve-22' &&
+        chain[i + 1].partId === 'curve-22' &&
+        chain[i + 2].partId === 'curve-22' &&
+        chain[i + 3].partId === 'curve-22' &&
+        chain[i + 4].partId === 'straight-16' &&
+        chain[i + 5].partId === 'straight-16' &&
+        chain[i + 6].partId === 'straight-16' &&
+        chain[i + 7].partId === 'straight-16' &&
+        chain[i + 8].partId === 'straight-16';
+      const straightsFirst =
+        !curvesFirst &&
+        chain[i].partId === 'straight-16' &&
+        chain[i + 1].partId === 'straight-16' &&
+        chain[i + 2].partId === 'straight-16' &&
+        chain[i + 3].partId === 'straight-16' &&
+        chain[i + 4].partId === 'straight-16' &&
+        chain[i + 5].partId === 'curve-22' &&
+        chain[i + 6].partId === 'curve-22' &&
+        chain[i + 7].partId === 'curve-22' &&
+        chain[i + 8].partId === 'curve-22';
+      if (!curvesFirst && !straightsFirst) {
+        continue;
+      }
+
+      const span = chain.slice(i, i + 9);
+      const uniqueIds = new Set(span.map((p) => p.instanceId));
+      if (uniqueIds.size !== 9) {
+        continue;
+      }
+      const key = [...uniqueIds].sort().join(',');
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+
+      const without = state.withoutIds(uniqueIds);
+      const exposed = spanExposedPorts(without, span);
+      if (exposed.length !== 2) {
+        continue;
+      }
+      // Pick e0 = port connected to the curve end of the span, e1 = port connected to the straight end!
+      const curveEndPart = curvesFirst ? span[0] : span[8];
+      const curveEndPorts = worldPorts(state.catalog[curveEndPart.partId], curveEndPart);
+      const e0Idx = exposed.findIndex((ep) => curveEndPorts.some((cp) => portsConnect(ep, cp)));
+      if (e0Idx < 0) {
+        continue;
+      }
+      const e0 = exposed[e0Idx];
+      const e1 = exposed[1 - e0Idx];
+      // Verify exact 90° turn between e0 and opposite of e1!
+      const outHeading = (e1.heading + 180) % 360;
+      let sign: 1 | -1 | null = null;
+      if (headingDelta((e0.heading + 90) % 360, outHeading) < 2) {
+        sign = 1;
+      } else if (headingDelta((e0.heading + 270) % 360, outHeading) < 2) {
+        sign = -1;
+      }
+      if (!sign) {
+        continue;
+      }
+      const other: 1 | -1 = sign === 1 ? -1 : 1;
+
+      const kSteps = [...new Set([maxK, Math.floor((maxK + 5) / 2), 8, 6, 5])].filter(
+        (k) => k >= 5 && k <= maxK,
+      );
+      for (const k of kSteps) {
+        const seq: SequenceStep[] = [];
+        pushStraights(seq, k);
+        pushCurves(seq, 4, sign);
+        pushCurves(seq, 4, sign);
+        pushStraights(seq, k - 5);
+        pushCurves(seq, 4, other);
+        const placed = without.trySequence(e0, seq, 'sc', e1);
+        if (!placed || !placed.closedTarget || placed.state.nonSidingOpenPorts().length !== openTarget) {
+          continue;
+        }
+        const newCov = ctx.roomField ? roomCoverage(placed.state.parts, ctx.roomField, 68) : 0;
+        const gain = (newCov - baseCov) * 1000 + k * 6 + 8;
+        if (gain > bestGain && (!ctx.roomField || newCov > baseCov + 0.01 || (availC >= 16 && newCov >= baseCov))) {
+          bestGain = gain;
+          bestState = placed.state;
+        }
+        break;
+      }
+    }
+  }
+  return bestState;
 }
 
 function tryPureCurveWave(state: TrackState, ctx: SculptContext, openTarget: number): TrackState | null {

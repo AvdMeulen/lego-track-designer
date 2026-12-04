@@ -542,6 +542,45 @@ export function farthestUncoveredCell(parts: PlacedPart[], field: RoomField | nu
   return best;
 }
 
+/** Return up to `maxCount` well-separated uncovered floor cells (one per empty bay / L-arm). */
+export function uncoveredTargets(
+  parts: PlacedPart[],
+  field: RoomField | null,
+  minDistFromTrack = 56,
+  maxCount = 3,
+): Array<{ cell: RoomCell; dist: number }> {
+  if (!field || field.cells.length === 0) {
+    return [];
+  }
+  const scored: Array<{ cell: RoomCell; dist: number }> = [];
+  for (const cell of field.cells) {
+    if (cell.clearance < 16) {
+      continue;
+    }
+    let minD = Infinity;
+    for (const part of parts) {
+      const d = distance(part, cell);
+      if (d < minD) {
+        minD = d;
+      }
+    }
+    if (minD >= minDistFromTrack) {
+      scored.push({ cell, dist: minD });
+    }
+  }
+  scored.sort((a, b) => b.dist - a.dist);
+  const picked: Array<{ cell: RoomCell; dist: number }> = [];
+  for (const item of scored) {
+    if (picked.every((other) => distance(other.cell, item.cell) >= 88)) {
+      picked.push(item);
+      if (picked.length >= maxCount) {
+        break;
+      }
+    }
+  }
+  return picked;
+}
+
 /** Count how many distinct room zones have track inside them. */
 export function coveredZoneCount(parts: PlacedPart[], field: RoomField | null, radius = 64): number {
   if (!field || field.zoneCenters.length === 0 || parts.length === 0) {
