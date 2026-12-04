@@ -92,8 +92,27 @@ export interface LayoutScore {
   flexPenalty: number;
 }
 
+export type LayoutStyleId =
+  | 'double-track'
+  | 'twin-loops'
+  | 'serpentine'
+  | 'split-corridors'
+  | 'reversing-branch'
+  | 'station-yard';
+
+export const ALL_LAYOUT_STYLES: readonly LayoutStyleId[] = [
+  'double-track',
+  'twin-loops',
+  'serpentine',
+  'split-corridors',
+  'reversing-branch',
+  'station-yard',
+];
+
 export interface GenerationPreferences {
   targetParkingSpots: 0 | 1 | 2;
+  /** Styles allowed during generation. Undefined or full list means all styles ("Surprise me"). */
+  enabledStyles?: LayoutStyleId[];
 }
 
 export interface TrackLayout {
@@ -107,6 +126,7 @@ export interface TrackLayout {
   notes: string[];
   score: LayoutScore;
   message?: string;
+  style?: LayoutStyleId;
 }
 
 export const DEFAULT_PREFERENCES: GenerationPreferences = {
@@ -132,12 +152,35 @@ export function switchCountOf(items: { partId: string; quantity: number }[]): nu
     .reduce((sum, item) => sum + item.quantity, 0);
 }
 
+export function normalizeEnabledStyles(raw: unknown): LayoutStyleId[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const allowed = new Set<string>(ALL_LAYOUT_STYLES);
+  const cleaned = [...new Set(raw.filter((item): item is LayoutStyleId => typeof item === 'string' && allowed.has(item)))];
+  if (cleaned.length === 0 || cleaned.length === ALL_LAYOUT_STYLES.length) {
+    return undefined;
+  }
+  return ALL_LAYOUT_STYLES.filter((id) => cleaned.includes(id));
+}
+
+export function activeStylesOf(prefs?: GenerationPreferences): LayoutStyleId[] {
+  return prefs?.enabledStyles?.length ? [...prefs.enabledStyles] : [...ALL_LAYOUT_STYLES];
+}
+
 export function normalizePreferences(raw?: unknown, switchCount = 2): GenerationPreferences {
   const spots =
     raw && typeof raw === 'object' && 'targetParkingSpots' in raw
       ? Number((raw as { targetParkingSpots: unknown }).targetParkingSpots)
       : DEFAULT_PREFERENCES.targetParkingSpots;
-  return { targetParkingSpots: clampParkingSpots(spots, switchCount) };
+  const enabledStyles =
+    raw && typeof raw === 'object' && 'enabledStyles' in raw
+      ? normalizeEnabledStyles((raw as { enabledStyles: unknown }).enabledStyles)
+      : undefined;
+  return {
+    targetParkingSpots: clampParkingSpots(spots, switchCount),
+    ...(enabledStyles ? { enabledStyles } : {}),
+  };
 }
 
 export const INVENTORY_STORAGE_KEY = 'lego-track-designer.inventory.v1';

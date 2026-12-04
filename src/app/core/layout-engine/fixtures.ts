@@ -1,12 +1,13 @@
 import { analyzeLayout } from '../layout-analysis/analyze';
 import { CITY_TRACKS, CITY_TRACKS_BY_ID } from '../catalog/city-tracks';
 import { PlacedPart, TrackLayout } from '../../shared/models/track';
-import { applyFeatures } from './features';
 import { attachPart, worldPorts } from './geometry';
 import { closeWithFlex, flexPathBetween } from './flex-closer';
 import { detectConnections, openPorts } from './connections';
 import { rng } from './place';
-import { ovalJoin, organicRing } from './wander';
+import { routeBetween } from './router';
+import { spliceRouteSwitchPair } from './sculpt';
+import { TrackState } from './state';
 
 const catalog = CITY_TRACKS_BY_ID;
 
@@ -103,54 +104,56 @@ export function pointToPointFixture(): TrackLayout {
 }
 
 export function reversingLoopFixture(): TrackLayout {
-  const parts: PlacedPart[] = [
-    { instanceId: 's1', partId: 'switch-left', label: 1, x: 0, y: 0, rotation: 0 },
-  ];
-  const through = worldPorts(catalog['switch-left'], parts[0]).find((port) => port.id === 'through')!;
-  const stem = worldPorts(catalog['switch-left'], parts[0]).find((port) => port.id === 'stem')!;
-  const balloon = ovalJoin(
-    parts,
-    through,
-    stem,
-    { 'curve-22': 16, 'straight-16': 8 },
-    {
-      catalog,
-      random: rng(1),
-      deadline: Date.now() + 2000,
-      seq: 1,
-    },
-    'loop',
+  const state = new TrackState(
+    { 'switch-left': 1, 'curve-22': 16, 'straight-16': 8 },
+    catalog,
+    null,
   );
-  return analyzeLayout(balloon ?? parts, catalog, [], 'fixture.reverse-loop');
+  const ports = state.place({
+    instanceId: 's1',
+    partId: 'switch-left',
+    label: 1,
+    x: 0,
+    y: 0,
+    rotation: 0,
+  });
+  const through = ports?.find((port) => port.id === 'through');
+  const stem = ports?.find((port) => port.id === 'stem');
+  const balloon =
+    through && stem
+      ? routeBetween(state, through, stem, {
+          profile: 'curvy',
+          prefix: 'loop',
+          minParts: 8,
+          maxParts: 24,
+          beamWidth: 24,
+          maxDepth: 14,
+          deadline: Date.now() + 2000,
+          random: rng(1),
+        })
+      : null;
+  return analyzeLayout((balloon ?? state).parts, catalog, [], 'fixture.reverse-loop');
 }
 
 export function passingSidingFixture(): TrackLayout {
-  const ctx = {
+  const sequence: string[] = [];
+  for (let side = 0; side < 4; side += 1) {
+    sequence.push('straight-16', 'straight-16', 'straight-16', 'straight-16');
+    sequence.push('curve-22', 'curve-22', 'curve-22', 'curve-22');
+  }
+  const ring = grow(sequence);
+  const state = TrackState.fromParts(
+    ring,
+    { 'straight-16': 32, 'curve-22': 48, 'switch-left': 1, 'switch-right': 1 },
     catalog,
-    random: rng(1),
-    deadline: Date.now() + 3000,
-    seq: 1,
-  };
-  const ring = organicRing({ 'straight-16': 16, 'curve-22': 16 }, ctx);
-  const featured = applyFeatures(
-    ring ?? grow(Array.from({ length: 16 }, () => 'curve-22')),
-    {
-      'straight-16': 16,
-      'curve-22': 32,
-      'switch-left': 1,
-      'switch-right': 1,
-    },
-    {
-      parking: 0,
-      dualRoutes: 1,
-      keerlussen: 0,
-      crossovers: 0,
-      crossings: 0,
-      switchCount: 2,
-    },
-    ctx,
+    null,
   );
-  return analyzeLayout(featured, catalog, [], 'fixture.passing-siding');
+  const featured = spliceRouteSwitchPair(
+    state,
+    { random: rng(1), deadline: Date.now() + 3000, roomField: null },
+    0,
+  );
+  return analyzeLayout(featured.parts, catalog, [], 'fixture.passing-siding');
 }
 
 export function wyeFixture(): TrackLayout {

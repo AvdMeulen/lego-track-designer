@@ -27,6 +27,7 @@ const UPPER_ARM_Y = 264.5;
 
 type Row = {
   seed: number;
+  style: string;
   ms: number;
   loop: boolean;
   cycles: number;
@@ -78,6 +79,7 @@ function runSeed(seed: number): Row {
   const env = report.envelope;
   return {
     seed,
+    style: report.style ?? 'none',
     ms,
     loop: report.loop,
     cycles: report.cycles,
@@ -135,7 +137,7 @@ function main(): void {
     if (n % 5 === 0 || n === 1) {
       const elapsed = ((Date.now() - t0) / 1000).toFixed(0);
       console.error(
-        `[${n}/${RUNS}] seed=${seed} loop=${row.loop} park=${row.parkingFound}/${PARKING} ` +
+        `[${n}/${RUNS}] seed=${seed} style=${row.style} loop=${row.loop} park=${row.parkingFound}/${PARKING} ` +
           `open=${row.unfinishedPorts} unused=${row.unusedRigid} ms=${row.ms} t=${elapsed}s`,
       );
     }
@@ -225,6 +227,14 @@ function main(): void {
       n,
       count: rows.filter((r) => r.parkingFound === n).length,
     })),
+    styleHistogram: Object.entries(
+      rows.reduce<Record<string, number>>((acc, r) => {
+        acc[r.style] = (acc[r.style] ?? 0) + 1;
+        return acc;
+      }, {}),
+    )
+      .map(([style, count]) => ({ style, count }))
+      .sort((a, b) => b.count - a.count),
     cyclesHistogram: Object.entries(
       rows.reduce<Record<string, number>>((acc, r) => {
         acc[String(r.cycles)] = (acc[String(r.cycles)] ?? 0) + 1;

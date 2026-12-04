@@ -77,6 +77,32 @@ describe('Designer', () => {
     expect(store.selectedLabel()).toBe(4);
     expect(fixture.nativeElement.querySelector('.piece-list li.active')?.textContent).toContain('4');
   });
+
+  it('shows the generated style and lets users toggle individual styles on or off', () => {
+    const store = TestBed.inject(LayoutStore);
+    store.show({ ...emptyLayout(), style: 'serpentine' });
+    fixture.detectChanges();
+
+    const statStyle = fixture.nativeElement.querySelector('[data-testid="stat-style"]') as HTMLElement;
+    expect(statStyle.textContent?.trim()).toBe('Organic serpentine');
+
+    const chips = fixture.nativeElement.querySelectorAll('.style-chip') as NodeListOf<HTMLButtonElement>;
+    expect(chips.length).toBe(6);
+    expect([...chips].every((btn) => btn.getAttribute('aria-pressed') === 'true')).toBeTrue();
+
+    const serpChip = fixture.nativeElement.querySelector('[data-testid="style-serpentine"]') as HTMLButtonElement;
+    serpChip.click();
+    fixture.detectChanges();
+    expect(serpChip.getAttribute('aria-pressed')).toBe('false');
+    expect(store.preferences().enabledStyles?.includes('serpentine')).toBeFalse();
+
+    const resetBtn = fixture.nativeElement.querySelector('[data-testid="styles-all"]') as HTMLButtonElement;
+    expect(resetBtn).toBeTruthy();
+    resetBtn.click();
+    fixture.detectChanges();
+    expect(store.preferences().enabledStyles).toBeUndefined();
+    expect(serpChip.getAttribute('aria-pressed')).toBe('true');
+  });
 });
 
 describe('Designer query params', () => {

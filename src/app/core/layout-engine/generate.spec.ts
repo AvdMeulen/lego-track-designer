@@ -551,7 +551,7 @@ describe('generateLayout', () => {
     expect(layout.unfinishedPorts).toBe(0);
     expect(layout.parkingSpots.length).toBe(0);
     expect(layout.reverseOptions.some((option) => option.kind === 'reversing-loop')).toBeFalse();
-    expect(layout.marks.some((mark) => mark.kind === 'reverse')).toBeFalse();
+    expect(layout.marks.some((mark) => mark.text === 'mark.reverseLoop')).toBeFalse();
     expect(layout.parts.every((part) => !part.instanceId.startsWith('in'))).toBeTrue();
     expect(connectedGroupCount(layout.parts, CITY_TRACKS_BY_ID)).toBe(1);
     for (const part of layout.parts) {

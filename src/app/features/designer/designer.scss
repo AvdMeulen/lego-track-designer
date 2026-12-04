@@ -192,6 +192,46 @@ button {
   background: var(--color-surface);
 }
 
+.styles-section {
+  margin: 0 0 0.55rem;
+}
+
+.styles-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.25rem;
+  font-size: 0.85rem;
+}
+
+.styles-reset {
+  padding: 0.1rem 0.45rem;
+  font-size: 0.7rem;
+  color: var(--color-blue);
+}
+
+.style-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.style-chip {
+  padding: 0.18rem 0.45rem;
+  font-size: 0.72rem;
+  color: var(--color-muted);
+  background: transparent;
+  opacity: 0.7;
+}
+
+.style-chip.active {
+  color: inherit;
+  background: color-mix(in srgb, var(--color-blue) 14%, var(--color-surface));
+  border-color: var(--color-blue);
+  opacity: 1;
+  font-weight: 600;
+}
+
 .panel a {
   display: block;
   font-size: 0.85rem;

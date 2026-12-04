@@ -1,6 +1,7 @@
 import { GenerationPreferences, PlacedPart, TrackLayout } from '../../shared/models/track';
 import { CITY_TRACKS_BY_ID } from '../catalog/city-tracks';
 import { headingDelta, normalizeHeading } from './geometry';
+import { coveredZoneCount, roomCoverage, RoomField } from './state';
 
 function unusedRigidCount(layout: TrackLayout): number {
   return layout.unusedInventory
@@ -329,31 +330,74 @@ export function shortSwitchBypassPenalty(layout: TrackLayout, maxHops = 4): numb
   return pairs * 48;
 }
 
-export function scoreLayout(layout: TrackLayout, prefs: GenerationPreferences): number {
+function sBendCount(layout: TrackLayout): number {
+  const curveIds = new Set(
+    layout.parts.filter((part) => part.partId === 'curve-22').map((part) => part.instanceId),
+  );
+  let count = 0;
+  for (const connection of layout.connections) {
+    if (!curveIds.has(connection.fromInstanceId) || !curveIds.has(connection.toInstanceId)) {
+      continue;
+    }
+    const fromTurn = connection.fromPortId === 'a' ? 1 : -1;
+    const toTurn = connection.toPortId === 'b' ? 1 : -1;
+    if (fromTurn * toTurn < 0) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function scoreLayout(
+  layout: TrackLayout,
+  prefs: GenerationPreferences,
+  roomField?: RoomField | null,
+): number {
   const parkingDelta = Math.abs(layout.parkingSpots.length - prefs.targetParkingSpots);
   const extraPark = Math.max(0, layout.parkingSpots.length - prefs.targetParkingSpots) * 16;
   const xoOpen = unusedCrossoverPorts(layout);
   const crOpen = unusedCrossingPorts(layout);
-  const xoBonus = layout.parts.some((part) => part.partId === 'double-crossover') && xoOpen === 0 ? 28 : 0;
-  const crBonus = layout.parts.some((part) => part.partId === 'crossing-90') && crOpen === 0 ? 22 : 0;
+  const xoBonus = layout.parts.some((part) => part.partId === 'double-crossover') && xoOpen === 0 ? 42 : 0;
+  const crBonus = layout.parts.some((part) => part.partId === 'crossing-90') && crOpen === 0 ? 32 : 0;
   const cycles = independentCycles(layout);
-  const unused = unusedRigidCount(layout) * 8 + unusedSpecialCount(layout) * 40;
+  const unused = unusedRigidCount(layout) * 5 + unusedSpecialCount(layout) * 45;
   const parkPieces = layout.parkingSpots.reduce((sum, spot) => sum + spot.clearLengthStuds, 0) / 16;
   const parkLength = prefs.targetParkingSpots > 0 ? Math.min(parkPieces, 8) * 3 : 0;
   const diverges = closedSwitchPorts(layout, 'diverge');
   const throughs = closedSwitchPorts(layout, 'through');
+  const sBends = Math.min(8, sBendCount(layout)) * 5;
+  const coveredZones = roomField ? coveredZoneCount(layout.parts, roomField, 60) : 0;
+  const covRatio = roomField ? roomCoverage(layout.parts, roomField, 68) : 0;
+  const totalZones = roomField?.zoneCenters.length ?? 0;
+  const underCoveredPenalty =
+    totalZones >= 3
+      ? (coveredZones <= 1
+          ? 420
+          : totalZones >= 4 && coveredZones <= 2
+            ? 300
+            : coveredZones < totalZones
+              ? 120
+              : 0) + (covRatio < 0.65 ? Math.round((0.65 - covRatio) * 520) : 0)
+      : 0;
+  const fullRoomBonus =
+    totalZones >= 3 && coveredZones >= totalZones ? 150 : totalZones >= 3 && coveredZones >= 3 ? 60 : 0;
+  const coverageBonus = roomField
+    ? Math.round(covRatio * 240) + coveredZones * 70 + fullRoomBonus - underCoveredPenalty
+    : 0;
   return (
-    50 -
-    parkingDelta * 20 +
-    cycles * 22 +
-    layout.score.specialsBonus * 10 +
+    60 -
+    parkingDelta * 36 +
+    cycles * 26 +
+    layout.score.specialsBonus * 12 +
     xoBonus +
     crBonus +
     parkLength +
     diverges * 10 +
     throughs * 6 +
-    headingVariety(layout.parts) +
-    Math.min(36, layout.score.compactness * 250) -
+    headingVariety(layout.parts) * 2 +
+    sBends +
+    coverageBonus +
+    Math.min(30, layout.score.compactness * 200) -
     unused -
     extraPark -
     parkingRunwayPenalty(layout) -
@@ -363,10 +407,10 @@ export function scoreLayout(layout: TrackLayout, prefs: GenerationPreferences): 
     simpleBubblePenalty(layout) -
     shortSwitchBypassPenalty(layout) -
     adjacentSwitchPairs(layout) * 24 -
-    layout.score.unfinishedPenalty * (layout.score.routeBonus > 0 ? 40 : 4) -
-    layout.score.flexPenalty * 8 -
-    xoOpen * 12 -
-    crOpen * 10
+    layout.score.unfinishedPenalty * (layout.score.routeBonus > 0 ? 50 : 4) -
+    layout.score.flexPenalty * 10 -
+    xoOpen * 16 -
+    crOpen * 12
   );
 }
 

@@ -1,6 +1,13 @@
 import { APP_VERSION } from '../version';
 import { FloorPlan } from '../../shared/models/floor-plan';
-import { GenerationPreferences, InventoryItem, PlacedPart, Point, TrackLayout } from '../../shared/models/track';
+import {
+  GenerationPreferences,
+  InventoryItem,
+  LayoutStyleId,
+  PlacedPart,
+  Point,
+  TrackLayout,
+} from '../../shared/models/track';
 
 export type AgentRunStatus = 'idle' | 'generating' | 'ready';
 
@@ -30,6 +37,7 @@ export interface AgentLayoutReport {
   room: { name: string; vertices: number; obstacles: number; envelope: LayoutEnvelope | null };
   notes: string[];
   message?: string;
+  style?: LayoutStyleId;
   reverse: string[];
   marks: string[];
   envelope: LayoutEnvelope | null;
@@ -113,6 +121,7 @@ export function buildAgentReport(input: {
     },
     notes: [...layout.notes],
     message: layout.message,
+    ...(layout.style ? { style: layout.style } : {}),
     reverse: layout.reverseOptions.map((option) => option.kind),
     marks: layout.marks.map((mark) => mark.text),
     envelope: layoutEnvelope(layout.parts),

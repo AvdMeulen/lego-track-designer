@@ -2,13 +2,20 @@
 
 How `generateLayout` builds a City network from inventory and an optional floor plan.
 
-The engine lives in `src/app/core/layout-engine/` (`generate.ts` orchestrates `explore.ts`, `wander.ts`, `features.ts`, `score.ts`). Room collision lives in `floor-plan/space.ts`. Analysis stays in `layout-analysis/`. Share a failed or interesting result as a JSON snapshot from the designer. To have an agent generate on the running site and score the result, follow [AGENT.md](AGENT.md). To compare many eval seeds without the browser, run the [quality bench](#quality-bench).
+The engine lives in `src/app/core/layout-engine/` (`generate.ts` orchestrates `styles.ts`, `state.ts`, `router.ts`, `sculpt.ts`, `archetypes.ts`, `score.ts`). Room collision lives in `floor-plan/space.ts`. Analysis stays in `layout-analysis/`. Share a failed or interesting result as a JSON snapshot from the designer. To have an agent generate on the running site and score the result, follow [AGENT.md](AGENT.md). To compare many eval seeds without the browser, run the [quality bench](#quality-bench).
 
 ## Solution direction
 
-Grow a **network of equal heads** through the available floor, then join them. Do not start from a closed oval and decorate it.
+Surprise the builder with **six genuinely distinct layout styles** tailored to their room and collection, while keeping geometry exact and closure reliable:
 
-Every open port is a turtle. Straights and curves follow the walls and uncovered floor. A switch turns one head into **two** full paths (through and diverge). Those paths wander like any other track, then rejoin. Rare pieces are placed unless they physically will not fit, and they are spread apart.
+1. **`double-track`** — concentric parallel two-track mainline anchored on a double crossover (or switches).
+2. **`twin-loops`** — two distinct wing loops on opposite sides of a central crossover or 90° crossing hub.
+3. **`serpentine`** — flowing multi-axis diagonals, S-bends, and sweeping curves through every room bay.
+4. **`split-corridors`** — far-apart switches splitting the line into two independent full-scale corridors.
+5. **`reversing-branch`** — dramatic twin-bulb dogbone or reversing loop for direction changes.
+6. **`station-yard`** — dedicated station spine with grouped parallel yard sidings feeding a sweeping scenic circuit.
+
+All styles are enabled by default ("surprise me") and rotate across seeds; builders can include or exclude individual styles in the Designer panel.
 
 Track may **touch** a wall or furniture edge. It may not cross a wall or overlap the inside of an obstacle. If the builder wants a gap, they draw a smaller room or a larger obstacle.
 
@@ -29,13 +36,11 @@ Expect:
 
 Default search budget is 4 seconds. The designer pauses the deadline while a phase is on screen.
 
-1. **Explore** (`exploreSpace`): seed inside the room (or at the origin), grow heads, place switches with a minimum gap, join nearby heads.
-2. If that network is not closed, fall back to wander-home or a 16-curve circle **only when that shape still fits the room**.
-3. **Crossover / switch features** for leftover specials, then inflate leftover straights and curves.
-4. **Parking** last. Flex closes a leftover near-miss only. Fifteen curves must not close with flex.
-5. Score candidates; pick the best. `generateLayout()` stays synchronous for tests. The designer uses `generateLayoutAsync()`.
-
-Instance-id prefixes: `ex` explore, `sw` switch, `jn` join, plus the older feature prefixes (`xo`, `rte`, `kel`, `sid`, `inf`, `w`, `c`).
+1. **Room field & style schedule** (`buildRoomField`, `selectStylesForSeed`): sample playable floor clearance and spatial zones (capturing L-arms and bays), then rotate the primary style for this seed across enabled styles.
+2. **Archetype core** (`archetypes.ts` + `router.ts`): build each scheduled style's signature geometry using `TrackState` (incremental AABB-culled collision & port tracking) and the universal router (`solveAnalytic` O(1) exact closure + style-guided beam search).
+3. **Specials & topology-preserving sculpting** (`sculpt.ts`): splice remaining double crossovers, 90° crossings, and opposing passing switch pairs, then expand segments into uncovered room zones and convert long straight runs into pure-curve waves and scenic bays without ever breaking closure.
+4. **Parking & flex** (`attachParking`, `flex-closer.ts`): attach requested parking sidings (parallel or spur), and use flex only for rare near-miss gaps (never closing 15 curves).
+5. **Score & pick** (`score.ts`, `generate.ts`): rank candidates by closure, parking match, full-room zone coverage, creativity (S-bends, heading variety, cycles), and leftover stock, with a primary-style bonus when the seed's style achieves strong coverage. `generateLayout()` stays synchronous for tests; the designer uses `generateLayoutAsync()`.
 
 ## Quality bench
 

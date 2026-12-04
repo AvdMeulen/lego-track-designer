@@ -45,6 +45,18 @@
         <dd data-testid="stat-seed">{{ store.seed() }}</dd>
       </div>
       <div>
+        <dt>{{ 'designer.statStyle' | t }}</dt>
+        <dd data-testid="stat-style">
+          @if (store.generating()) {
+            …
+          } @else if (store.layout().style; as styleId) {
+            {{ ('style.' + styleId + '.name') | t }}
+          } @else {
+            {{ 'designer.loopEmpty' | t }}
+          }
+        </dd>
+      </div>
+      <div>
         <dt>{{ 'designer.statScore' | t }}</dt>
         <dd data-testid="stat-score">{{ store.layout().score.total }}</dd>
       </div>
@@ -113,6 +125,37 @@
         }
       </select>
     </label>
+
+    <div class="styles-section" [attr.title]="'designer.stylesHint' | t">
+      <div class="styles-head">
+        <span class="styles-label">{{ 'designer.styles' | t }}</span>
+        @if (!allStylesEnabled()) {
+          <button
+            type="button"
+            class="styles-reset"
+            data-testid="styles-all"
+            (click)="enableAllStyles()"
+          >
+            {{ 'designer.stylesAll' | t }}
+          </button>
+        }
+      </div>
+      <div class="style-chips" role="group" [attr.aria-label]="'designer.styles' | t">
+        @for (style of styles; track style.id) {
+          <button
+            type="button"
+            class="style-chip"
+            [class.active]="isStyleEnabled(style.id)"
+            [attr.aria-pressed]="isStyleEnabled(style.id)"
+            [attr.data-testid]="'style-' + style.id"
+            [attr.title]="style.hintKey | t"
+            (click)="toggleStyle(style.id)"
+          >
+            {{ style.labelKey | t }}
+          </button>
+        }
+      </div>
+    </div>
 
     <a routerLink="/room">{{ 'designer.editRoom' | t }}</a>
     <a routerLink="/inventory">{{ 'designer.editCollection' | t }}</a>

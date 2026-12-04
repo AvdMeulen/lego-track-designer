@@ -8,7 +8,9 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import { FloorPlanStore } from '../../core/floor-plan/floor-plan.store';
 import { agentQueryKey, parseAgentQuery } from '../../core/layout-store/agent-query';
 import { LayoutStore } from '../../core/layout-store/layout.store';
+import { LAYOUT_STYLE_META } from '../../core/layout-engine/styles';
 import { TrackCanvas } from '../../shared/canvas/track-canvas';
+import { activeStylesOf, ALL_LAYOUT_STYLES, LayoutStyleId } from '../../shared/models/track';
 
 @Component({
   selector: 'app-designer',
@@ -30,6 +32,7 @@ export class Designer {
   private lastQueryKey = '';
 
   protected readonly snapshotStatus = signal<string | null>(null);
+  protected readonly styles = ALL_LAYOUT_STYLES.map((id) => LAYOUT_STYLE_META[id]);
 
   constructor() {
     effect(() => {
@@ -77,6 +80,32 @@ export class Designer {
     const parsed = Number(value);
     const target = parsed >= 2 ? 2 : parsed >= 1 ? 1 : 0;
     this.store.updatePreferences({ targetParkingSpots: target });
+  }
+
+  isStyleEnabled(id: LayoutStyleId): boolean {
+    return activeStylesOf(this.store.preferences()).includes(id);
+  }
+
+  allStylesEnabled(): boolean {
+    return activeStylesOf(this.store.preferences()).length === ALL_LAYOUT_STYLES.length;
+  }
+
+  toggleStyle(id: LayoutStyleId): void {
+    const active = activeStylesOf(this.store.preferences());
+    const has = active.includes(id);
+    if (has && active.length === 1) {
+      // Clicking the only remaining active style resets to "all styles" (surprise mode).
+      this.store.updatePreferences({ enabledStyles: undefined });
+      return;
+    }
+    const next = has ? active.filter((s) => s !== id) : [...active, id];
+    this.store.updatePreferences({
+      enabledStyles: next.length === ALL_LAYOUT_STYLES.length ? undefined : next,
+    });
+  }
+
+  enableAllStyles(): void {
+    this.store.updatePreferences({ enabledStyles: undefined });
   }
 
   generate(): void {

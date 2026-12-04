@@ -286,7 +286,10 @@ function findReverseOptions(
   const switchIds = parts
     .filter((part) => catalog[part.partId]?.category === 'switch')
     .map((part) => part.instanceId);
-  const balloon = switchIds.filter((id) => hasLocalBalloon(id, graph, switchIds));
+  const junctionIds = parts
+    .filter((part) => ['switch', 'double-crossover'].includes(catalog[part.partId]?.category))
+    .map((part) => part.instanceId);
+  const balloon = switchIds.filter((id) => hasLocalBalloon(id, graph, junctionIds));
   if (balloon.length) {
     options.push({ kind: 'reversing-loop', partIds: balloon });
   }
