@@ -432,8 +432,14 @@ export function spliceRouteSwitchPair(
         break;
       }
       for (const [sw1Id, sw2Id] of orderedCombos.slice(0, 2)) {
+        if (Date.now() >= passDeadline) {
+          break;
+        }
         const firstOpts = spliceSwitchOrientations(state, p1, sw1Id, 'rte', ctx, p2[0]);
         for (const first of firstOpts) {
+          if (Date.now() >= passDeadline) {
+            break;
+          }
           const secondOpts = spliceSwitchOrientations(first.state, p2, sw2Id, 'rte', ctx, p1[0]);
           const second = secondOpts.find(
             (opt) =>
@@ -461,7 +467,7 @@ export function spliceRouteSwitchPair(
             reserveCurves,
             beamWidth: 24,
             maxDepth: 15,
-            deadline: Math.min(passDeadline, Date.now() + 90),
+            deadline: Math.min(passDeadline, Date.now() + 55),
             random: ctx.random,
             roomField: ctx.roomField,
           });

@@ -183,10 +183,10 @@ function finishArchetype(
     }
     if (switchQueueFrom(cur).length - res.sw >= 2) {
       for (let pairRound = 0; pairRound < 2 && switchQueueFrom(cur).length - res.sw >= 2; pairRound += 1) {
-        const swCtx: SculptContext = { ...sCtx, deadline: Math.max(finishDeadline, Date.now() + 220) };
-        // First pair prefers a true direction-reversing chord (so trains can turn around!),
-        // second pair uses 'any' so remaining same-hand or opposite-hand switches always fit cleanly!
-        const mode = pairRound === 0 ? 'reversing' : 'any';
+        const swCtx: SculptContext = { ...sCtx, deadline: Math.max(finishDeadline, Date.now() + 260) };
+        // First pair prefers a true direction-reversing chord (~65% of the time, or always on reversing-branch),
+        // second pair uses 'any' so remaining switches always fit cleanly!
+        const mode = pairRound === 0 && ctx.random() < 0.65 ? 'reversing' : 'any';
         const next = spliceRouteSwitchPair(cur, swCtx, res.sw, res.s, res.c, mode);
         if (next.parts.length <= cur.parts.length) {
           break;
@@ -196,9 +196,14 @@ function finishArchetype(
     }
   }
 
-  // Pass 2: Burn remaining straights & curves into waves, bays, lobes, and uncovered floor expansions!
+  // Pass 2: Burn remaining straights & curves into waves, bays, lobes, and uncovered floor expansions,
+  // reserving minimal track if any crossover/switch pair still needs retrying right after!
+  const stillNeedXo = !options.skipSpecials && cur.remaining('double-crossover') > 0;
+  const stillNeedSw = !options.skipSpecials && switchQueueFrom(cur).length - res.sw >= 2;
+  const pass2ResS = res.s + (stillNeedXo ? 4 : 0) + (stillNeedSw ? 2 : 0);
+  const pass2ResC = res.c + (stillNeedXo ? 16 : 0) + (stillNeedSw ? 8 : 0);
   if (cur.nonSidingOpenPorts().length === 0 && Date.now() < finishDeadline - 40) {
-    cur = sculptClosedLayout(cur, sCtx, res.s, res.c, Math.max(10, options.sculptRounds ?? 12));
+    cur = sculptClosedLayout(cur, sCtx, pass2ResS, pass2ResC, Math.max(10, options.sculptRounds ?? 12));
   }
 
   // Retry any still-unplaced crossover/switches after sculpting freed/rearranged straights.
@@ -207,7 +212,7 @@ function finishArchetype(
       cur = spliceCrossover(cur, { ...sCtx, deadline: Math.max(finishDeadline, Date.now() + 180) }, res.s, res.c);
     }
     if (switchQueueFrom(cur).length - res.sw >= 2) {
-      cur = spliceRouteSwitchPair(cur, { ...sCtx, deadline: Math.max(finishDeadline, Date.now() + 200) }, res.sw, res.s, res.c);
+      cur = spliceRouteSwitchPair(cur, { ...sCtx, deadline: Math.max(finishDeadline, Date.now() + 240) }, res.sw, res.s, res.c, 'any');
     }
   }
 

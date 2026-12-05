@@ -327,6 +327,9 @@ function pickBest(
       if (!c.isPrimaryStyle) {
         return 0;
       }
+      if (unusedSpecials(c.layout) >= 2) {
+        return 0;
+      }
       if (roomField && roomField.zoneCenters.length >= 3) {
         const covered = coveredZoneCount(c.layout.parts, roomField, 60);
         const cov = roomCoverage(c.layout.parts, roomField, 68);
