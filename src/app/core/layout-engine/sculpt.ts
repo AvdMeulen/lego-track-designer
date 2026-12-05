@@ -10,7 +10,6 @@ import {
 import { pushCurves, pushStraights, routeBetween, RouteProfile } from './router';
 import {
   farthestUncoveredCell,
-  partsCentroid,
   roomCoverage,
   RoomField,
   SequenceStep,
@@ -340,8 +339,25 @@ export function spliceCrossing(
   return state;
 }
 
+export type SwitchPairMode = 'passing' | 'reversing' | 'any';
+
+function availableSwitchPairs(state: TrackState, preferSameHand: boolean): Array<[string, string]> {
+  const nL = state.remaining('switch-left');
+  const nR = state.remaining('switch-right');
+  const same: Array<[string, string]> = [];
+  const opp: Array<[string, string]> = [];
+  if (nL >= 2) same.push(['switch-left', 'switch-left']);
+  if (nR >= 2) same.push(['switch-right', 'switch-right']);
+  if (nL >= 1 && nR >= 1) opp.push(['switch-left', 'switch-right'], ['switch-right', 'switch-left']);
+  return preferSameHand ? [...same, ...opp] : [...opp, ...same];
+}
+
 /**
- * Splice a pair of well-separated route switches and connect their diverges with a substantial branch (>= 8 parts).
+ * Splice a pair of well-separated route switches and connect their diverges with a substantial branch.
+ * - `'reversing'` prefers same-direction loop orientations (`!switchesFormPassingPair`, same-hand L+L / R+R)
+ *   so trains can continuously reverse their travel direction across the layout!
+ * - `'passing'` builds a classic opposing passing corridor / shortcut (`switchesFormPassingPair`).
+ * - `'any'` allows both (preferring reversing or passing depending on the seed).
  */
 export function spliceRouteSwitchPair(
   state: TrackState,
@@ -349,6 +365,7 @@ export function spliceRouteSwitchPair(
   reserveSwitches: number,
   reserveStraights = 0,
   reserveCurves = 0,
+  mode: SwitchPairMode = 'any',
 ): TrackState {
   const queue = switchQueueFrom(state);
   if (queue.length - reserveSwitches < 2) {
@@ -372,7 +389,6 @@ export function spliceRouteSwitchPair(
     existingSwitches.every((sw) => distance(sw, pair[0]) >= 40),
   );
   const pool = filtered.length >= 2 ? filtered : pairs;
-  const center = partsCentroid(state.parts, ctx.roomField);
 
   const compact = state.remaining('curve-22') - reserveCurves < 18;
   const minSep = compact ? 30 : 40;
@@ -383,51 +399,76 @@ export function spliceRouteSwitchPair(
       if (sep < minSep || sep > 360) {
         continue;
       }
-      // Prefer medium-long separation (80-220 studs) for genuine alternate corridors.
+      // Prefer medium-long separation (80-220 studs) for genuine alternate corridors / reversing chords.
       const score = -Math.abs(sep - (compact ? 96 : 130)) + ctx.random() * 25;
       candidates.push([pool[i], pool[j], score]);
     }
   }
   candidates.sort((a, b) => b[2] - a[2]);
 
-  for (const [p1, p2] of candidates.slice(0, 12)) {
-    if (Date.now() >= ctx.deadline - 40) {
-      break;
-    }
-    // Try orientations of sw1 & sw2 that form a true opposing passing pair (never an accidental keerlus!)
-    const firstOpts = spliceSwitchOrientations(state, p1, queue[0], 'rte', ctx, p2[0]);
-    for (const first of firstOpts) {
-      const secondOpts = spliceSwitchOrientations(first.state, p2, queue[1], 'rte', ctx, p1[0]);
-      const second = secondOpts.find((opt) =>
-        switchesFormPassingPair(opt.state, first.switchPart.instanceId, opt.switchPart.instanceId),
-      );
-      if (!second) {
-        continue;
+  const onlySameHand = state.remaining('switch-left') === 0 || state.remaining('switch-right') === 0;
+  const wantReverse =
+    mode === 'reversing' || (mode === 'any' && (onlySameHand || ctx.random() < 0.55));
+  const switchCombos = availableSwitchPairs(state, wantReverse);
+  if (switchCombos.length === 0) {
+    return state;
+  }
+
+  // Try preferred orientation (reversing or passing) first across candidate pairs, then fallback if mode !== 'passing'.
+  const passes: Array<boolean> =
+    mode === 'passing' ? [true] : wantReverse ? [false, true] : [true, false];
+
+  for (let passIdx = 0; passIdx < passes.length; passIdx += 1) {
+    const requirePassing = passes[passIdx];
+    const orderedCombos = availableSwitchPairs(state, !requirePassing);
+    const pairLimit = passes.length > 1 && passIdx === 0 ? 5 : 8;
+    const now = Date.now();
+    const passDeadline =
+      passes.length > 1 && passIdx === 0
+        ? Math.min(ctx.deadline - 20, now + Math.max(90, Math.floor((ctx.deadline - now) * 0.52)))
+        : ctx.deadline - 20;
+    for (const [p1, p2] of candidates.slice(0, pairLimit)) {
+      if (Date.now() >= passDeadline) {
+        break;
       }
-      const d1 = second.state.livePort(first.diverge);
-      const d2 = second.state.livePort(second.diverge);
-      if (!d1 || !d2) {
-        continue;
-      }
-      const uncovered = farthestUncoveredCell(second.state.parts, ctx.roomField);
-      const useWp = uncovered && uncovered.dist > 56 && distance(uncovered.cell, d1) < 220;
-      const routed = routeBetween(second.state, d1, d2, {
-        profile: compact ? 'direct' : ctx.random() < 0.65 ? 'curvy' : 'scenic',
-        prefix: 'rte',
-        waypoints: useWp ? [uncovered.cell] : [],
-        minParts: compact ? 2 : 4,
-        targetParts: compact ? 8 : 18,
-        maxParts: 48,
-        reserveStraights,
-        reserveCurves,
-        beamWidth: 26,
-        maxDepth: 16,
-        deadline: Math.min(ctx.deadline - 20, Date.now() + 240),
-        random: ctx.random,
-        roomField: ctx.roomField,
-      });
-      if (routed && routed.nonSidingOpenPorts().length === openBefore) {
-        return routed;
+      for (const [sw1Id, sw2Id] of orderedCombos.slice(0, 2)) {
+        const firstOpts = spliceSwitchOrientations(state, p1, sw1Id, 'rte', ctx, p2[0]);
+        for (const first of firstOpts) {
+          const secondOpts = spliceSwitchOrientations(first.state, p2, sw2Id, 'rte', ctx, p1[0]);
+          const second = secondOpts.find(
+            (opt) =>
+              switchesFormPassingPair(opt.state, first.switchPart.instanceId, opt.switchPart.instanceId) ===
+              requirePassing,
+          );
+          if (!second) {
+            continue;
+          }
+          const d1 = second.state.livePort(first.diverge);
+          const d2 = second.state.livePort(second.diverge);
+          if (!d1 || !d2) {
+            continue;
+          }
+          const uncovered = farthestUncoveredCell(second.state.parts, ctx.roomField);
+          const useWp = uncovered && uncovered.dist > 56 && distance(uncovered.cell, d1) < 220;
+          const routed = routeBetween(second.state, d1, d2, {
+            profile: compact ? 'direct' : ctx.random() < 0.65 ? 'curvy' : 'scenic',
+            prefix: 'rte',
+            waypoints: useWp ? [uncovered.cell] : [],
+            minParts: compact ? 2 : 4,
+            targetParts: compact ? 8 : 18,
+            maxParts: 48,
+            reserveStraights,
+            reserveCurves,
+            beamWidth: 24,
+            maxDepth: 15,
+            deadline: Math.min(passDeadline, Date.now() + 90),
+            random: ctx.random,
+            roomField: ctx.roomField,
+          });
+          if (routed && routed.nonSidingOpenPorts().length === openBefore) {
+            return routed;
+          }
+        }
       }
     }
   }

@@ -295,11 +295,78 @@ function findReverseOptions(
   }
 
   const switches = parts.filter((part) => catalog[part.partId]?.category === 'switch');
-  if (switches.length >= 3 && switchesConnected(switches, graph)) {
-    options.push({ kind: 'wye', partIds: switches.map((item) => item.instanceId) });
+  const wyeIds = findTrueWye(switches, graph, junctionIds);
+  if (wyeIds) {
+    options.push({ kind: 'wye', partIds: wyeIds });
   }
 
   return options;
+}
+
+/**
+ * Detect a genuine 3-switch wye (keerdriehoek):
+ * either 3 switches whose 3 pairs are each joined by a junction-free track leg (a triangle),
+ * or a compact 3-switch wye cluster where one switch connects directly to two other switches.
+ * Two separate passing pairs on opposite sides of a crossover do NOT form a wye.
+ */
+function findTrueWye(
+  switches: PlacedPart[],
+  graph: Map<string, NodeEdge[]>,
+  junctionIds: string[],
+): string[] | null {
+  if (switches.length < 3) {
+    return null;
+  }
+  const switchIds = switches.map((sw) => sw.instanceId);
+  const switchSet = new Set(switchIds);
+  const junctionSet = new Set(junctionIds);
+
+  // Case 1: Compact direct 3-switch wye (one switch directly adjacent to 2 other switches).
+  for (const id of switchIds) {
+    const directSwitches = (graph.get(id) ?? [])
+      .map((edge) => edge.to)
+      .filter((neighbor) => switchSet.has(neighbor) && neighbor !== id);
+    const uniqueDirect = [...new Set(directSwitches)];
+    if (uniqueDirect.length >= 2) {
+      return [id, uniqueDirect[0], uniqueDirect[1]];
+    }
+  }
+
+  // Case 2: 3 switches forming a true triangle via junction-free track legs between distinct ports.
+  const directlyLegConnected = (a: string, b: string): boolean => {
+    const blocked = new Set(junctionSet);
+    blocked.delete(a);
+    blocked.delete(b);
+    for (const edge of graph.get(a) ?? []) {
+      if (edge.to === b) {
+        return true;
+      }
+      if (blocked.has(edge.to)) {
+        continue;
+      }
+      if (reachesAvoiding(edge.to, b, graph, new Set([...blocked, a]))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (let i = 0; i < switchIds.length; i += 1) {
+    for (let j = i + 1; j < switchIds.length; j += 1) {
+      if (!directlyLegConnected(switchIds[i], switchIds[j])) {
+        continue;
+      }
+      for (let k = j + 1; k < switchIds.length; k += 1) {
+        if (
+          directlyLegConnected(switchIds[j], switchIds[k]) &&
+          directlyLegConnected(switchIds[i], switchIds[k])
+        ) {
+          return [switchIds[i], switchIds[j], switchIds[k]];
+        }
+      }
+    }
+  }
+  return null;
 }
 
 function hasLocalBalloon(
@@ -347,26 +414,6 @@ function reachesAvoiding(
     }
   }
   return false;
-}
-
-function switchesConnected(switches: PlacedPart[], graph: Map<string, NodeEdge[]>): boolean {
-  if (switches.length === 0) {
-    return false;
-  }
-  const wanted = new Set(switches.map((item) => item.instanceId));
-  const seen = new Set<string>();
-  const queue = [switches[0].instanceId];
-  while (queue.length) {
-    const id = queue.pop()!;
-    if (seen.has(id)) {
-      continue;
-    }
-    seen.add(id);
-    for (const edge of graph.get(id) ?? []) {
-      queue.push(edge.to);
-    }
-  }
-  return [...wanted].every((id) => seen.has(id));
 }
 
 function countCycles(graph: Map<string, NodeEdge[]>): number {

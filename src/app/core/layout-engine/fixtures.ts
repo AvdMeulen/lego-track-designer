@@ -152,6 +152,9 @@ export function passingSidingFixture(): TrackLayout {
     state,
     { random: rng(1), deadline: Date.now() + 3000, roomField: null },
     0,
+    0,
+    0,
+    'passing',
   );
   return analyzeLayout(featured.parts, catalog, [], 'fixture.passing-siding');
 }

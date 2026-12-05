@@ -184,7 +184,10 @@ function finishArchetype(
     if (switchQueueFrom(cur).length - res.sw >= 2) {
       for (let pairRound = 0; pairRound < 2 && switchQueueFrom(cur).length - res.sw >= 2; pairRound += 1) {
         const swCtx: SculptContext = { ...sCtx, deadline: Math.max(finishDeadline, Date.now() + 220) };
-        const next = spliceRouteSwitchPair(cur, swCtx, res.sw, res.s, res.c);
+        // First pair prefers a true direction-reversing chord (so trains can turn around!),
+        // second pair uses 'any' so remaining same-hand or opposite-hand switches always fit cleanly!
+        const mode = pairRound === 0 ? 'reversing' : 'any';
+        const next = spliceRouteSwitchPair(cur, swCtx, res.sw, res.s, res.c, mode);
         if (next.parts.length <= cur.parts.length) {
           break;
         }

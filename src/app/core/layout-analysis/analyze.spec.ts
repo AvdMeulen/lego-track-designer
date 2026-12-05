@@ -66,6 +66,22 @@ describe('layout analysis', () => {
     expect(layout.reverseOptions.some((option) => option.kind === 'wye')).toBeTrue();
   });
 
+  it('does not label two separate switch pairs across a crossover as a wye', () => {
+    const parts = [
+      { instanceId: 'sw1', partId: 'switch-left', label: 1, x: 0, y: 0, rotation: 0 },
+      { instanceId: 's1', partId: 'straight-16', label: 2, x: 32, y: 0, rotation: 0 },
+      { instanceId: 'sw2', partId: 'switch-right', label: 3, x: 48, y: 0, rotation: 0 },
+      { instanceId: 'xo', partId: 'double-crossover', label: 4, x: 104, y: 0, rotation: 0 },
+      { instanceId: 'sw3', partId: 'switch-left', label: 5, x: 128, y: 0, rotation: 0 },
+      { instanceId: 's2', partId: 'straight-16', label: 6, x: 160, y: 0, rotation: 0 },
+      { instanceId: 'sw4', partId: 'switch-right', label: 7, x: 176, y: 0, rotation: 0 },
+    ];
+    const layout = analyzeLayout(parts, CITY_TRACKS_BY_ID, [], 'test.two-pairs');
+    expect(layout.connections.length).toBeGreaterThanOrEqual(5);
+    expect(layout.reverseOptions.some((option) => option.kind === 'wye')).toBeFalse();
+    expect(layout.marks.some((mark) => mark.text === 'mark.wye')).toBeFalse();
+  });
+
   it('explains missing parking and an oversized flex gap', () => {
     const notes = preferenceNotes(
       {
