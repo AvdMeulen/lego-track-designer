@@ -391,16 +391,19 @@ export function spliceRouteSwitchPair(
   const pool = filtered.length >= 2 ? filtered : pairs;
 
   const compact = state.remaining('curve-22') - reserveCurves < 18;
-  const minSep = compact ? 30 : 40;
+  const spacious = !compact && state.remaining('straight-16') - reserveStraights >= 8;
+  const minSep = compact ? 30 : 48;
+  const targetSep = compact ? 96 : spacious ? 196 : 148;
   const rawCandidates: Array<[[PlacedPart, PlacedPart], [PlacedPart, PlacedPart], number, string]> = [];
   for (let i = 0; i < pool.length; i += 1) {
     for (let j = i + 1; j < pool.length; j += 1) {
       const sep = distance(pool[i].pair[0], pool[j].pair[0]);
-      if (sep < minSep || sep > 360) {
+      if (sep < minSep || sep > 400) {
         continue;
       }
-      // Prefer medium-long separation (80-220 studs) for genuine alternate corridors / reversing chords.
-      const score = -Math.abs(sep - (compact ? 96 : 130)) + ctx.random() * 25;
+      // Prefer full train-length separation (~160-240 studs = 8-12 straights between switches) when spacious!
+      const shortPenalty = spacious && sep < 160 ? (160 - sep) * 1.8 : 0;
+      const score = -Math.abs(sep - targetSep) - shortPenalty + ctx.random() * 25;
       const runKey =
         pool[i].runIdx <= pool[j].runIdx
           ? `${pool[i].runIdx}:${pool[j].runIdx}`
@@ -479,9 +482,9 @@ export function spliceRouteSwitchPair(
             profile: compact ? 'direct' : ctx.random() < 0.65 ? 'curvy' : 'scenic',
             prefix: 'rte',
             waypoints: useWp ? [uncovered.cell] : [],
-            minParts: compact ? 2 : 4,
-            targetParts: compact ? 8 : 18,
-            maxParts: 48,
+            minParts: compact ? 2 : spacious ? 8 : 5,
+            targetParts: compact ? 8 : spacious ? 20 : 16,
+            maxParts: 52,
             reserveStraights,
             reserveCurves,
             beamWidth: 24,
@@ -1411,8 +1414,8 @@ function tryCurvyBay(
 
 /**
  * Grow a clean parking siding from an open switch diverge.
- * Tries BOTH a classic parallel LEGO siding (1 completing curve + 3..5 straights)
- * and a straight angled spur (3..6 straights), choosing the longest clean fit!
+ * Tries BOTH a classic parallel LEGO siding (1 completing curve + up to 8 straights = ~144 studs)
+ * and a straight angled spur (up to 9 straights = 144 studs), choosing the longest train-length fit!
  */
 export function growParkingSiding(
   state: TrackState,
@@ -1433,16 +1436,16 @@ export function growParkingSiding(
   // switch-left diverges +22.5° -> turn -22.5° ('b'); switch-right diverges -22.5° -> turn +22.5° ('a').
   const parallelCurvePort: 'a' | 'b' = sw.partId === 'switch-left' ? 'b' : 'a';
 
-  const candidates: TrackState[] = [];
+  const candidates: Array<{ state: TrackState; parallel: boolean; len: number }> = [];
 
-  // Option A: Classic LEGO parallel siding (1 completing curve + 2..5 straights)
+  // Option A: Classic LEGO parallel siding (1 completing curve + up to 8 straights = ~144 studs <= 160 cap)
   if (state.remaining('curve-22') >= 1 && state.remaining('straight-16') >= 2) {
     let cur = state.clone();
     const first = cur.attach('curve-22', parallelCurvePort, live, 'sid');
     if (first && first.free.length === 1 && cur.openPorts.size === openBefore) {
       let head = first.free[0];
       let added = 1;
-      const maxS = Math.min(5, cur.remaining('straight-16'));
+      const maxS = Math.min(8, cur.remaining('straight-16'));
       for (let i = 0; i < maxS; i += 1) {
         const next = cur.clone();
         const placed = next.attach('straight-16', 'a', head, 'sid');
@@ -1454,17 +1457,17 @@ export function growParkingSiding(
         added += 1;
       }
       if (added >= 3) {
-        candidates.push(cur);
+        candidates.push({ state: cur, parallel: true, len: added });
       }
     }
   }
 
-  // Option B: Straight spur (3..6 straights directly off diverge)
+  // Option B: Straight spur (up to 9 straights = 144 studs directly off diverge)
   if (state.remaining('straight-16') >= 2) {
     let cur = state.clone();
     let head = cur.livePort(live);
     let added = 0;
-    const maxS = Math.min(6, cur.remaining('straight-16'));
+    const maxS = Math.min(9, cur.remaining('straight-16'));
     for (let i = 0; i < maxS && head; i += 1) {
       const next = cur.clone();
       const placed = next.attach('straight-16', 'a', head, 'sid');
@@ -1476,22 +1479,20 @@ export function growParkingSiding(
       added += 1;
     }
     if (added >= 2) {
-      candidates.push(cur);
+      candidates.push({ state: cur, parallel: false, len: added });
     }
   }
 
   if (candidates.length === 0) {
     return null;
   }
-  // Prefer parallel siding slightly (looks super authentic) and length 4-6 parts.
+  // Strongly prefer full train-length sidings (6-9 pieces = 96-144 studs) and parallel sidings slightly!
   candidates.sort((a, b) => {
-    const lenA = a.parts.length - state.parts.length;
-    const lenB = b.parts.length - state.parts.length;
-    const scoreA = Math.min(6, lenA) * 10 + (ctx.random() < 0.5 ? 2 : 0);
-    const scoreB = Math.min(6, lenB) * 10;
+    const scoreA = Math.min(9, a.len) * 10 + (a.parallel ? 4 : 0) + (ctx.random() < 0.5 ? 1 : 0);
+    const scoreB = Math.min(9, b.len) * 10 + (b.parallel ? 4 : 0);
     return scoreB - scoreA;
   });
-  return candidates[0];
+  return candidates[0].state;
 }
 
 /**
@@ -1555,26 +1556,36 @@ export function attachParking(
       })
       .sort((a, b) => b.score - a.score);
 
-    let placedSpot = false;
+    let bestGrown: TrackState | null = null;
+    let bestAdded = 0;
     for (const { pair } of ranked.slice(0, 18)) {
       for (const swId of [...new Set(queue)]) {
         // NOTE: Prefix MUST NOT start with 'sid' — only the siding track pieces themselves use 'sid'!
-        const spliced = spliceSwitchOnPair(current, pair, swId, 'psw', ctx);
-        if (!spliced) {
-          continue;
+        for (const spliced of spliceSwitchOrientations(current, pair, swId, 'psw', ctx)) {
+          const grown = growParkingSiding(spliced.state, spliced.diverge, ctx);
+          if (grown && grown.nonSidingOpenPorts().length === current.nonSidingOpenPorts().length) {
+            const added = grown.parts.length - spliced.state.parts.length;
+            if (added > bestAdded) {
+              bestAdded = added;
+              bestGrown = grown;
+            }
+            // Stop immediately once we get a full train-length siding (7+ pieces = 112+ studs)!
+            if (bestAdded >= 7) {
+              break;
+            }
+          }
         }
-        const grown = growParkingSiding(spliced.state, spliced.diverge, ctx);
-        if (grown && grown.nonSidingOpenPorts().length === current.nonSidingOpenPorts().length) {
-          current = grown;
-          placedSpot = true;
+        if (bestAdded >= 7) {
           break;
         }
       }
-      if (placedSpot) {
+      if (bestAdded >= 7) {
         break;
       }
     }
-    if (!placedSpot) {
+    if (bestGrown) {
+      current = bestGrown;
+    } else {
       break;
     }
   }

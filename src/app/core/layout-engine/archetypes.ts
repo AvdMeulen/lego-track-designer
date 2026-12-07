@@ -136,9 +136,12 @@ function placeAnchorPart(
   return ports ? { state, part, ports } : null;
 }
 
-function parkReserves(plan: TopologyPlan): { s: number; c: number; sw: number } {
+function parkReserves(plan: TopologyPlan, inventory?: Record<string, number>): { s: number; c: number; sw: number } {
+  const totalS = inventory?.['straight-16'] ?? 58;
+  // Keep enough straights for real train-length parking sidings (7-8 straights per spot on large collections).
+  const perSpotS = plan.parking > 0 ? Math.min(8, Math.max(4, Math.floor(totalS / (plan.parking * 3 + 2)))) : 4;
   return {
-    s: plan.parking * 4,
+    s: plan.parking * perSpotS,
     c: plan.parking,
     sw: plan.parking,
   };
@@ -160,7 +163,8 @@ function finishArchetype(
     deadline: finishDeadline,
     roomField: ctx.roomField,
   };
-  const res = parkReserves(ctx.plan);
+  const totalS = state.remaining('straight-16') + state.parts.filter((p) => p.partId === 'straight-16').length;
+  const res = parkReserves(ctx.plan, { 'straight-16': totalS });
   let cur = state;
 
   // Reserve extra straights/curves during pre-sculpt if unplaced crossover/route switches still need splicing.
@@ -262,7 +266,7 @@ export function buildDoubleTrack(
     return null;
   }
   const hasXo = (inventory['double-crossover'] ?? 0) > 0;
-  const res = parkReserves(ctx.plan);
+  const res = parkReserves(ctx.plan, inventory);
   const anchors = pickAnchors(ctx);
   const angles = ctx.floorPlan ? [0, 90, 180, 270, 45, 315, 22.5] : [0, 22.5, 45];
   const shift = (ctx.seed + ctx.attempt) % angles.length;
@@ -628,7 +632,7 @@ export function buildTwinLoops(
   if (curves < 28) {
     return null;
   }
-  const res = parkReserves(ctx.plan);
+  const res = parkReserves(ctx.plan, inventory);
   const anchors = pickAnchors(ctx);
   const zones = zoneWaypoints(ctx);
   const angles = [0, 90, 45, 135, 22.5, 67.5];
@@ -1071,7 +1075,7 @@ export function buildSerpentine(
   if (curves < 16) {
     return null;
   }
-  const res = parkReserves(ctx.plan);
+  const res = parkReserves(ctx.plan, inventory);
   const specialReserveC =
     ctx.plan.crossovers * 16 + ctx.plan.crossings * 12 + ctx.plan.dualRoutes * 10 + res.c;
   const specialReserveS =
@@ -1185,7 +1189,7 @@ export function buildSplitCorridors(
   inventory: Record<string, number>,
   ctx: ArchetypeContext,
 ): TrackState | null {
-  const res = parkReserves(ctx.plan);
+  const res = parkReserves(ctx.plan, inventory);
   const swQueue = switchQueueFrom(new TrackState(inventory, ctx.catalog, ctx.floorPlan));
   if (swQueue.length - res.sw < 2 || (inventory['curve-22'] ?? 0) < 20) {
     return null;
@@ -1197,20 +1201,33 @@ export function buildSplitCorridors(
   const shift = (ctx.seed + ctx.attempt) % angles.length;
   const orderedAngles = [...angles.slice(shift), ...angles.slice(0, shift)];
 
-  // Build Corridor A DIRECTLY from sw1.through (3..7 pieces) and attach sw2.through at its tip!
-  // Rank (anchor, rot) poses by forward clearance so Corridor A heads into open floor, not walls!
-  const corridorTemplates: SequenceStep[][] = [
-    (() => { const s: SequenceStep[] = []; pushStraights(s, 4); return s; })(),
-    (() => { const s: SequenceStep[] = []; pushStraights(s, 2); pushCurves(s, 2, 1); pushStraights(s, 2); return s; })(),
-    (() => { const s: SequenceStep[] = []; pushStraights(s, 2); pushCurves(s, 2, -1); pushStraights(s, 2); return s; })(),
-    (() => { const s: SequenceStep[] = []; pushStraights(s, 1); pushCurves(s, 1, 1); pushCurves(s, 1, -1); pushStraights(s, 3); return s; })(),
-    (() => { const s: SequenceStep[] = []; pushStraights(s, 6); return s; })(),
-  ];
+  // Build Corridor A DIRECTLY from sw1.through (8..10 pieces on large stock so full trains fit comfortably!)
+  // and attach sw2.through at its tip! Rank poses by forward clearance so Corridor A heads down open floor.
+  const longCorridors = (inventory['straight-16'] ?? 0) >= 24;
+  const corridorTemplates: SequenceStep[][] = longCorridors
+    ? [
+        (() => { const s: SequenceStep[] = []; pushStraights(s, 8); return s; })(),
+        (() => { const s: SequenceStep[] = []; pushStraights(s, 10); return s; })(),
+        (() => { const s: SequenceStep[] = []; pushStraights(s, 3); pushCurves(s, 2, 1); pushStraights(s, 4); return s; })(),
+        (() => { const s: SequenceStep[] = []; pushStraights(s, 3); pushCurves(s, 2, -1); pushStraights(s, 4); return s; })(),
+        (() => { const s: SequenceStep[] = []; pushStraights(s, 2); pushCurves(s, 1, 1); pushCurves(s, 1, -1); pushStraights(s, 5); return s; })(),
+      ]
+    : [
+        (() => { const s: SequenceStep[] = []; pushStraights(s, 6); return s; })(),
+        (() => { const s: SequenceStep[] = []; pushStraights(s, 4); return s; })(),
+        (() => { const s: SequenceStep[] = []; pushStraights(s, 2); pushCurves(s, 2, 1); pushStraights(s, 2); return s; })(),
+        (() => { const s: SequenceStep[] = []; pushStraights(s, 2); pushCurves(s, 2, -1); pushStraights(s, 2); return s; })(),
+      ];
+  const fallbackCorridor: SequenceStep[] = (() => {
+    const s: SequenceStep[] = [];
+    pushStraights(s, 6);
+    return s;
+  })();
 
   const poses: Array<{ anchor: Point; rot: number; score: number }> = [];
   for (const anchor of anchors.slice(0, 10)) {
     for (const rot of orderedAngles) {
-      const fwd = sideClearance(anchor, rot, 80, ctx);
+      const fwd = sideClearance(anchor, rot, longCorridors ? 136 : 80, ctx);
       poses.push({ anchor, rot, score: fwd + ctx.random() * 20 });
     }
   }
@@ -1231,7 +1248,7 @@ export function buildSplitCorridors(
     const diverge1 = seeded.ports.find((p) => p.id === 'diverge')!;
 
     const tmpl = corridorTemplates[(ctx.seed + ctx.attempt + Math.floor(ctx.random() * corridorTemplates.length)) % corridorTemplates.length];
-    const corrA = seeded.state.trySequence(through1, tmpl, 'rte');
+    const corrA = seeded.state.trySequence(through1, tmpl, 'rte') ?? seeded.state.trySequence(through1, fallbackCorridor, 'rte');
     if (!corrA) {
       continue;
     }
@@ -1245,7 +1262,7 @@ export function buildSplitCorridors(
       continue;
     }
 
-    // Corridor B: diverge1 <-> diverge2 (wide/curvy independent scenic route!)
+    // Corridor B: diverge1 <-> diverge2 (wide/curvy independent train-length scenic route!)
     const ld1 = corrA.state.livePort(diverge1);
     if (!ld1) {
       continue;
@@ -1257,8 +1274,8 @@ export function buildSplitCorridors(
       profile: 'curvy',
       prefix: 'rte',
       waypoints: farZones.length > 0 ? [farZones[0]] : [],
-      minParts: 8,
-      targetParts: 24,
+      minParts: longCorridors ? 10 : 8,
+      targetParts: longCorridors ? 28 : 24,
       maxParts: 48,
       reserveStraights: res.s + 4,
       reserveCurves: res.c + 16,
@@ -1374,7 +1391,7 @@ export function buildReversingBranch(
   if (curves < 24) {
     return null;
   }
-  const res = parkReserves(ctx.plan);
+  const res = parkReserves(ctx.plan, inventory);
   const anchors = pickAnchors(ctx);
   const angles = [0, 45, 90, 22.5, 135, 67.5];
   const shift = (ctx.seed + ctx.attempt * 2) % angles.length;

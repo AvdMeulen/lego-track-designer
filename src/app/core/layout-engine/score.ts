@@ -150,7 +150,7 @@ export function twoAxisLoopPenalty(parts: PlacedPart[]): number {
 
 function parkingRunwayPenalty(layout: TrackLayout): number {
   const longest = layout.parkingSpots.reduce((max, spot) => Math.max(max, spot.clearLengthStuds), 0);
-  return Math.max(0, longest / 16 - 8) * 18;
+  return Math.max(0, longest / 16 - 10) * 18;
 }
 
 /** Two long parallel cardinal runways, not a mountain road. */
@@ -361,8 +361,13 @@ export function scoreLayout(
   const crBonus = layout.parts.some((part) => part.partId === 'crossing-90') && crOpen === 0 ? 32 : 0;
   const cycles = independentCycles(layout);
   const unused = unusedRigidCount(layout) * 5 + unusedSpecialCount(layout) * 45;
-  const parkPieces = layout.parkingSpots.reduce((sum, spot) => sum + spot.clearLengthStuds, 0) / 16;
-  const parkLength = prefs.targetParkingSpots > 0 ? Math.min(parkPieces, 8) * 3 : 0;
+  const parkLength =
+    prefs.targetParkingSpots > 0
+      ? layout.parkingSpots.reduce((sum, spot) => {
+          const pieces = spot.clearLengthStuds / 16;
+          return sum + Math.min(pieces, 9) * 4 - (pieces < 5 ? (5 - pieces) * 8 : 0);
+        }, 0)
+      : 0;
   const diverges = closedSwitchPorts(layout, 'diverge');
   const throughs = closedSwitchPorts(layout, 'through');
   const sBends = Math.min(8, sBendCount(layout)) * 5;
