@@ -20,6 +20,7 @@ import {
   spliceRouteSwitchPair,
   stretchUTurns,
   switchQueueFrom,
+  waveStraightRuns,
 } from './sculpt';
 import { buildRoomField, roomCoverage, RoomField, SequenceStep, TrackState } from './state';
 import { TopologyPlan } from './topology';
@@ -152,8 +153,8 @@ function finishArchetype(
   ctx: ArchetypeContext,
   options: { skipSpecials?: boolean; skipParking?: boolean; sculptRounds?: number } = {},
 ): TrackState {
-  // Always give finishArchetype at least 420ms even if core routing ran close to its budget.
-  const finishDeadline = Math.max(ctx.deadline, Date.now() + 420);
+  // Always give finishArchetype at least 280ms even if core routing ran close to its budget.
+  const finishDeadline = Math.max(ctx.deadline, Date.now() + 280);
   const sCtx: SculptContext = {
     random: ctx.random,
     deadline: finishDeadline,
@@ -172,6 +173,11 @@ function finishArchetype(
   // creating longer straight runs so crossovers & route switches splice cleanly across the whole room!
   if (cur.nonSidingOpenPorts().length === 0 && Date.now() < finishDeadline - 140) {
     cur = stretchUTurns(cur, sCtx, preResS, 4);
+    // If large wings left few straights relative to abundant curves, wave 1-2 long straight walls (10S -> 16C)
+    // BEFORE route switches split those long runs, freeing +10..20 straights while making corridors scenic!
+    if (cur.remaining('straight-16') - res.s < 18 && cur.remaining('curve-22') - res.c >= 32) {
+      cur = waveStraightRuns(cur, sCtx, res.c + 12, 2);
+    }
   }
 
   if (!options.skipSpecials && cur.nonSidingOpenPorts().length === 0) {
@@ -211,8 +217,24 @@ function finishArchetype(
     if (cur.remaining('double-crossover') > 0 && Date.now() < finishDeadline) {
       cur = spliceCrossover(cur, { ...sCtx, deadline: Math.max(finishDeadline, Date.now() + 180) }, res.s, res.c);
     }
-    if (switchQueueFrom(cur).length - res.sw >= 2) {
-      cur = spliceRouteSwitchPair(cur, { ...sCtx, deadline: Math.max(finishDeadline, Date.now() + 240) }, res.sw, res.s, res.c, 'any');
+    let placedLateSw = false;
+    for (let r = 0; r < 2 && switchQueueFrom(cur).length - res.sw >= 2; r += 1) {
+      const next = spliceRouteSwitchPair(
+        cur,
+        { ...sCtx, deadline: Math.max(finishDeadline, Date.now() + 240) },
+        res.sw,
+        res.s,
+        res.c,
+        'any',
+      );
+      if (next.parts.length <= cur.parts.length) {
+        break;
+      }
+      cur = next;
+      placedLateSw = true;
+    }
+    if (placedLateSw && cur.remaining('curve-22') - res.c >= 16 && Date.now() < finishDeadline - 40) {
+      cur = sculptClosedLayout(cur, sCtx, res.s, res.c, 4);
     }
   }
 
@@ -246,8 +268,74 @@ export function buildDoubleTrack(
   const shift = (ctx.seed + ctx.attempt) % angles.length;
   const orderedAngles = [...angles.slice(shift), ...angles.slice(0, shift)];
 
-  // Strategy A: Anchor on double-crossover -> concentric inner + outer parallel loops!
+  // Pass 1: Fast O(1) exact concentric double-track across spacious anchors & angles (< 120ms total, no routing!).
   if (hasXo) {
+    let bestConcentric: TrackState | null = null;
+    let bestConcentricMetric = -Infinity;
+    let bestConcentricAnchor: { state: TrackState; a: WorldPort; b: WorldPort; c: WorldPort; d: WorldPort } | null = null;
+    const scanEnd = Math.min(ctx.deadline - 380, Date.now() + 140);
+    const fastAngles = [0, 90, 180, 270, 45, 315];
+    for (const anchor of anchors.slice(0, 10)) {
+      if (Date.now() >= scanEnd) {
+        break;
+      }
+      for (const rot of fastAngles) {
+        if (Date.now() >= scanEnd) {
+          break;
+        }
+        const seeded = placeAnchorPart(inventory, 'double-crossover', anchor, rot, 'xo', ctx);
+        if (!seeded) {
+          continue;
+        }
+        const a = seeded.ports.find((p) => p.id === 'a');
+        const b = seeded.ports.find((p) => p.id === 'b');
+        const c = seeded.ports.find((p) => p.id === 'c');
+        const d = seeded.ports.find((p) => p.id === 'd');
+        if (!a || !b || !c || !d) {
+          continue;
+        }
+        const concentric = tryConcentricDoubleTrack(seeded.state, a, b, c, d, ctx, res, false);
+        if (concentric) {
+          const cov = ctx.roomField ? roomCoverage(concentric.parts, ctx.roomField, 68) : 0;
+          const metric = cov * 450 + concentric.parts.length;
+          if (metric > bestConcentricMetric) {
+            bestConcentricMetric = metric;
+            bestConcentric = concentric;
+            bestConcentricAnchor = { state: seeded.state, a, b, c, d };
+          }
+          if (!ctx.roomField || cov >= 0.84) {
+            break;
+          }
+        }
+      }
+      if (bestConcentric && (!ctx.roomField || bestConcentricMetric >= 0.84 * 450)) {
+        break;
+      }
+    }
+    if (bestConcentric) {
+      // Optional scenic outer loop ONLY on the winning hub (1 single bounded call, never inside the scan loop!)
+      if (bestConcentricAnchor && ctx.roomField && Date.now() < ctx.deadline - 320) {
+        const scenic = tryConcentricDoubleTrack(
+          bestConcentricAnchor.state,
+          bestConcentricAnchor.a,
+          bestConcentricAnchor.b,
+          bestConcentricAnchor.c,
+          bestConcentricAnchor.d,
+          ctx,
+          res,
+          true,
+        );
+        if (scenic) {
+          const cov = roomCoverage(scenic.parts, ctx.roomField, 68);
+          if (cov * 450 + scenic.parts.length > bestConcentricMetric) {
+            bestConcentric = scenic;
+          }
+        }
+      }
+      return finishArchetype(bestConcentric, ctx, { sculptRounds: 6 });
+    }
+
+    // Pass 2: Routed double-track fallback when no exact concentric double-track fits.
     for (const anchor of anchors.slice(0, 5)) {
       for (const rot of orderedAngles.slice(0, 4)) {
         if (Date.now() >= ctx.deadline - 300) {
@@ -265,13 +353,7 @@ export function buildDoubleTrack(
           continue;
         }
 
-        // Try exact concentric double-track rings first (inner on c<->d or a<->b, outer 16 studs outside!).
-        const concentric = tryConcentricDoubleTrack(seeded.state, a, b, c, d, ctx, res);
-        if (concentric) {
-          return finishArchetype(concentric, ctx, { sculptRounds: 4 });
-        }
-
-        // Otherwise route inner loop (a<->b) and outer loop (c<->d) through different room zones!
+        // Route inner loop (a<->b) and outer loop (c<->d) through different room zones!
         const tour1 = cyclicZoneTour(ctx, anchor, a, 2);
         const loop1 = routeBetween(seeded.state, a, b, {
           profile: 'curvy',
@@ -344,6 +426,7 @@ function tryConcentricDoubleTrack(
   d: WorldPort,
   ctx: ArchetypeContext,
   res: { s: number; c: number },
+  allowScenicOuter = true,
 ): TrackState | null {
   const availS = Math.max(0, base.remaining('straight-16') - res.s);
   const availC = Math.max(0, base.remaining('curve-22') - res.c);
@@ -474,7 +557,9 @@ function tryConcentricDoubleTrack(
     }
 
     // Also try scenic routed outer loop around the best inner ring so L-arms get visited!
-    const bestInner = base.trySequence(cfg.innerStart, buildWingSeq(Math.min(bestWR, 4), Math.min(bestWL, 4), 2, cfg.sign), 'dt', cfg.innerEnd);
+    const bestInner = allowScenicOuter
+      ? base.trySequence(cfg.innerStart, buildWingSeq(Math.min(bestWR, 4), Math.min(bestWL, 4), 2, cfg.sign), 'dt', cfg.innerEnd)
+      : null;
     if (bestInner && bestInner.closedTarget) {
       const liveOutStart = bestInner.state.livePort(cfg.outerStart);
       const liveOutEnd = bestInner.state.livePort(cfg.outerEnd);
@@ -572,6 +657,50 @@ export function buildTwinLoops(
   let bestButterflyScore = -Infinity;
   let butterflyHits = 0;
 
+  // Pass 1: Fast O(1) exact asymmetric butterfly across clearance-ranked poses (max 2 angles per anchor so
+  // hubs on EVERY side of furniture/obstacles get evaluated cleanly within 220ms before any slow routing!).
+  if ((inventory['double-crossover'] ?? 0) > 0) {
+    const scanEnd = Math.min(ctx.deadline - 300, Date.now() + 220);
+    const seenAnchors = new Map<Point, number>();
+    const diversePoses: typeof poses = [];
+    for (const p of poses) {
+      const cnt = seenAnchors.get(p.anchor) ?? 0;
+      if (cnt < 2) {
+        seenAnchors.set(p.anchor, cnt + 1);
+        diversePoses.push(p);
+      }
+    }
+    for (const pose of diversePoses.slice(0, 20)) {
+      if (Date.now() >= scanEnd) {
+        break;
+      }
+      const seeded = placeAnchorPart(inventory, 'double-crossover', pose.anchor, pose.rot, 'tl', ctx);
+      if (!seeded) {
+        continue;
+      }
+      const a = seeded.ports.find((p) => p.id === 'a')!;
+      const b = seeded.ports.find((p) => p.id === 'b')!;
+      const c = seeded.ports.find((p) => p.id === 'c')!;
+      const d = seeded.ports.find((p) => p.id === 'd')!;
+      const butterfly = tryButterflyTwinLoops(seeded.state, a, b, c, d, ctx, res);
+      if (butterfly) {
+        const cov = ctx.roomField ? roomCoverage(butterfly.parts, ctx.roomField, 68) : 0;
+        const metric = cov * 450 + butterfly.parts.length;
+        if (metric > bestButterflyScore) {
+          bestButterflyScore = metric;
+          bestButterfly = butterfly;
+        }
+        butterflyHits += 1;
+        if (!ctx.roomField || cov >= 0.84 || butterflyHits >= 8) {
+          return finishArchetype(bestButterfly!, ctx, { sculptRounds: 12 });
+        }
+      }
+    }
+    if (bestButterfly) {
+      return finishArchetype(bestButterfly, ctx, { sculptRounds: 12 });
+    }
+  }
+
   for (const hubId of hubKinds) {
     for (const pose of poses.slice(0, 14)) {
       if (Date.now() >= ctx.deadline - 260) {
@@ -586,23 +715,6 @@ export function buildTwinLoops(
         const b = seeded.ports.find((p) => p.id === 'b')!;
         const c = seeded.ports.find((p) => p.id === 'c')!;
         const d = seeded.ports.find((p) => p.id === 'd')!;
-
-        // Fast O(1) exact asymmetric butterfly twin-loops: compare up to 8 hub poses (< 40ms total!)
-        // so we pick the widest room-spanning hub instead of getting trapped next to furniture!
-        const butterfly = tryButterflyTwinLoops(seeded.state, a, b, c, d, ctx, res);
-        if (butterfly) {
-          const cov = ctx.roomField ? roomCoverage(butterfly.parts, ctx.roomField, 68) : 0;
-          const metric = cov * 450 + butterfly.parts.length;
-          if (metric > bestButterflyScore) {
-            bestButterflyScore = metric;
-            bestButterfly = butterfly;
-          }
-          butterflyHits += 1;
-          if (!ctx.roomField || cov >= 0.8 || butterflyHits >= 8) {
-            return finishArchetype(bestButterfly!, ctx, { sculptRounds: 12 });
-          }
-          continue;
-        }
 
         // Routed butterfly fallback (curves strictly away on opposite sides so Loop 1 never cages Loop 2)
         const rad = ((pose.rot + 90) * Math.PI) / 180;
@@ -744,8 +856,8 @@ function bestExactWing(
     return null;
   }
 
-  const sideVals = [14, 11, 8, 6, 4, 2, 1, 0];
-  const depthVals = [8, 6, 4, 3, 2, 1, 0];
+  const sideVals = [18, 13, 9, 6, 4, 2, 1, 0];
+  const depthVals = [8, 5, 3, 2, 1, 0];
 
   // Probe Order 1: max wR first, then max wL
   let r1 = 0;

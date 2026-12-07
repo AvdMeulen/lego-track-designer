@@ -176,12 +176,30 @@ function* generateLayoutSteps(
   const primaryStyle = orderedStyles[0];
 
   // Build attempt schedule:
-  // Give the primary style 2-3 attempts with different seeds/anchors, then try other enabled styles
-  // as creative contenders or fallbacks!
+  // Give the primary style 2 attempts with different seeds/anchors, then try up to 3 other enabled styles
+  // (ensuring at least one crossover-native style is included when a double-crossover is in stock!).
   const schedule: LayoutStyleId[] = [];
   if (primaryStyle) {
     schedule.push(primaryStyle, primaryStyle);
-    for (const style of orderedStyles.slice(1, 4)) {
+    const alts = orderedStyles.slice(1, 4);
+    if (
+      (inventory['double-crossover'] ?? 0) > 0 &&
+      !schedule.includes('twin-loops') &&
+      !schedule.includes('double-track')
+    ) {
+      const xoIdx = alts.findIndex((s) => s === 'twin-loops' || s === 'double-track');
+      if (xoIdx > 0) {
+        const [xoStyle] = alts.splice(xoIdx, 1);
+        alts.unshift(xoStyle);
+      } else if (xoIdx < 0) {
+        const xoStyle = orderedStyles.find((s) => s === 'twin-loops' || s === 'double-track');
+        if (xoStyle && alts.length > 0) {
+          alts.pop();
+          alts.unshift(xoStyle);
+        }
+      }
+    }
+    for (const style of alts) {
       schedule.push(style);
     }
     if (orderedStyles.length === 1) {
@@ -197,7 +215,7 @@ function* generateLayoutSteps(
       break;
     }
     attempts += 1;
-    const perAttemptBudget = Math.min(1100, Math.max(350, Math.floor((clock.deadline - Date.now()) * 0.55)));
+    const perAttemptBudget = Math.min(820, Math.max(320, Math.floor((clock.deadline - Date.now()) * 0.42)));
     const attemptDeadline = Math.min(clock.deadline - 80, Date.now() + perAttemptBudget);
     const attemptRandom = rng((seed * 2654435761 + attempts * 9973 + style.length * 31) >>> 0);
     const ctx = createArchetypeContext(

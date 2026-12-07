@@ -373,38 +373,57 @@ export function spliceRouteSwitchPair(
   }
   const openBefore = state.nonSidingOpenPorts().length;
   const runs = colinearStraightRuns(state);
-  const pairs: Array<[PlacedPart, PlacedPart]> = [];
-  for (const run of runs) {
+  const pairs: Array<{ pair: [PlacedPart, PlacedPart]; runIdx: number }> = [];
+  runs.forEach((run, runIdx) => {
     for (let i = 0; i + 1 < run.length; i += 2) {
-      pairs.push([run[i], run[i + 1]]);
+      pairs.push({ pair: [run[i], run[i + 1]], runIdx });
     }
-  }
+  });
   if (pairs.length < 2) {
     return state;
   }
 
   // Pick well-separated candidate pairs (prefer >= 64 studs apart so we never build a tiny 2-curve bump).
   const existingSwitches = state.parts.filter((p) => p.partId.startsWith('switch-'));
-  const filtered = pairs.filter((pair) =>
-    existingSwitches.every((sw) => distance(sw, pair[0]) >= 40),
+  const filtered = pairs.filter((entry) =>
+    existingSwitches.every((sw) => distance(sw, entry.pair[0]) >= 40),
   );
   const pool = filtered.length >= 2 ? filtered : pairs;
 
   const compact = state.remaining('curve-22') - reserveCurves < 18;
   const minSep = compact ? 30 : 40;
-  const candidates: Array<[[PlacedPart, PlacedPart], [PlacedPart, PlacedPart], number]> = [];
+  const rawCandidates: Array<[[PlacedPart, PlacedPart], [PlacedPart, PlacedPart], number, string]> = [];
   for (let i = 0; i < pool.length; i += 1) {
     for (let j = i + 1; j < pool.length; j += 1) {
-      const sep = distance(pool[i][0], pool[j][0]);
+      const sep = distance(pool[i].pair[0], pool[j].pair[0]);
       if (sep < minSep || sep > 360) {
         continue;
       }
       // Prefer medium-long separation (80-220 studs) for genuine alternate corridors / reversing chords.
       const score = -Math.abs(sep - (compact ? 96 : 130)) + ctx.random() * 25;
-      candidates.push([pool[i], pool[j], score]);
+      const runKey =
+        pool[i].runIdx <= pool[j].runIdx
+          ? `${pool[i].runIdx}:${pool[j].runIdx}`
+          : `${pool[j].runIdx}:${pool[i].runIdx}`;
+      rawCandidates.push([pool[i].pair, pool[j].pair, score, runKey]);
     }
   }
-  candidates.sort((a, b) => b[2] - a[2]);
+  rawCandidates.sort((a, b) => b[2] - a[2]);
+  // Spread candidate pairs across distinct straight-run corridors first so one blocked gap never hogs all slots!
+  const candidates: Array<[[PlacedPart, PlacedPart], [PlacedPart, PlacedPart], number]> = [];
+  const seenRunKeys = new Map<string, number>();
+  const deferred: Array<[[PlacedPart, PlacedPart], [PlacedPart, PlacedPart], number]> = [];
+  for (const [p1, p2, sc, rk] of rawCandidates) {
+    const count = seenRunKeys.get(rk) ?? 0;
+    if (count < 1) {
+      seenRunKeys.set(rk, count + 1);
+      candidates.push([p1, p2, sc]);
+    } else if (count < 2) {
+      seenRunKeys.set(rk, count + 1);
+      deferred.push([p1, p2, sc]);
+    }
+  }
+  candidates.push(...deferred);
 
   const onlySameHand = state.remaining('switch-left') === 0 || state.remaining('switch-right') === 0;
   const wantReverse =
@@ -527,6 +546,17 @@ export function sculptClosedLayout(
 
     let improved = false;
 
+    // Move 0 (O(1) straight-refill): When curves are plentiful and straights are low, convert a 10-straight wall
+    // into a 16-curve scenic S-wave FIRST — frees +10 straights for bays, lobes, U-turns, and switches!
+    if (availC >= 16 && availS < 12) {
+      const waved = tryPureCurveWave(current, ctx, openTarget);
+      if (waved) {
+        current = waved;
+        improved = true;
+        continue;
+      }
+    }
+
     // Move 1 (O(1)): Stretch any 180° U-turn outward into empty room wings / L-arms!
     if (availS >= 2) {
       const stretched = tryUTurnStretch(current, ctx, reserveStraights, openTarget);
@@ -552,6 +582,16 @@ export function sculptClosedLayout(
       const lobe = tryCornerLobe(current, ctx, reserveStraights, reserveCurves, openTarget);
       if (lobe) {
         current = lobe;
+        improved = true;
+        continue;
+      }
+    }
+
+    // Move 3b (O(1)): Stepped U-turn [5S + 4C + M*S + 4C] that steps ±80 studs around furniture/obstacles!
+    if (availC >= 8 && availS >= 4) {
+      const stepped = trySteppedUTurn(current, ctx, reserveStraights, reserveCurves, openTarget);
+      if (stepped) {
+        current = stepped;
         improved = true;
         continue;
       }
@@ -1015,6 +1055,154 @@ function tryCornerLobe(
   return bestState;
 }
 
+/**
+ * O(1) exact obstacle-stepping 180° U-turn:
+ * Replaces `[5S + 4C(s) + M*S + 4C(s)]` (or reversed) with a long wing that steps ±80 studs sideways
+ * (`4C + 4C` S-jog) so a loop can duck cleanly above/below furniture and expand into open room wings!
+ */
+function trySteppedUTurn(
+  state: TrackState,
+  ctx: SculptContext,
+  reserveS: number,
+  reserveC: number,
+  openTarget: number,
+): TrackState | null {
+  const availS = Math.max(0, state.remaining('straight-16') - reserveS);
+  const availC = Math.max(0, state.remaining('curve-22') - reserveC);
+  if (availC < 8) {
+    return null;
+  }
+  const maxK = Math.min(18, Math.floor((availS + 5) / 2));
+  if (maxK < 5) {
+    return null;
+  }
+
+  const baseCov = ctx.roomField ? roomCoverage(state.parts, ctx.roomField, 68) : 0;
+  const targets = ctx.roomField ? uncoveredTargets(state.parts, ctx.roomField, 52, 3) : [];
+  if (ctx.roomField && targets.length === 0 && availC < 20) {
+    return null;
+  }
+
+  let bestState: TrackState | null = null;
+  let bestGain = -Infinity;
+  const seen = new Set<string>();
+
+  for (const chain of simpleChains(state)) {
+    if (Date.now() >= ctx.deadline - 40) {
+      break;
+    }
+    for (let i = 0; i + 13 <= chain.length; i += 1) {
+      if (Date.now() >= ctx.deadline - 40) {
+        break;
+      }
+      // Match [5S + 4C + M*S + 4C] OR [4C + M*S + 4C + 5S]
+      const tryMatch = (startIsFiveS: boolean): { span: PlacedPart[]; m: number } | null => {
+        if (startIsFiveS) {
+          for (let k = 0; k < 5; k += 1) if (chain[i + k].partId !== 'straight-16') return null;
+          for (let k = 0; k < 4; k += 1) if (chain[i + 5 + k].partId !== 'curve-22') return null;
+          let m = 0;
+          while (i + 9 + m < chain.length && m <= 10 && chain[i + 9 + m].partId === 'straight-16') m += 1;
+          if (i + 13 + m > chain.length) return null;
+          for (let k = 0; k < 4; k += 1) if (chain[i + 9 + m + k].partId !== 'curve-22') return null;
+          return { span: chain.slice(i, i + 13 + m), m };
+        }
+        for (let k = 0; k < 4; k += 1) if (chain[i + k].partId !== 'curve-22') return null;
+        let m = 0;
+        while (i + 4 + m < chain.length && m <= 10 && chain[i + 4 + m].partId === 'straight-16') m += 1;
+        if (i + 13 + m > chain.length) return null;
+        for (let k = 0; k < 4; k += 1) if (chain[i + 4 + m + k].partId !== 'curve-22') return null;
+        for (let k = 0; k < 5; k += 1) if (chain[i + 8 + m + k].partId !== 'straight-16') return null;
+        return { span: chain.slice(i, i + 13 + m), m };
+      };
+
+      for (const startIsFiveS of [true, false]) {
+        const match = tryMatch(startIsFiveS);
+        if (!match) continue;
+        const { span, m } = match;
+        const uniqueIds = new Set(span.map((p) => p.instanceId));
+        if (uniqueIds.size !== span.length) continue;
+        const key = `${startIsFiveS ? 'S' : 'C'}:${[...uniqueIds].sort().join(',')}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        const without = state.withoutIds(uniqueIds);
+        const exposed = spanExposedPorts(without, span);
+        if (exposed.length !== 2) continue;
+        // Pick e0 = port connected to the 5-straight lead-in arm, e1 = port connected to the U-turn exit!
+        const leadPart = startIsFiveS ? span[0] : span[span.length - 1];
+        const leadPorts = worldPorts(state.catalog[leadPart.partId], leadPart);
+        const e0Idx = exposed.findIndex((ep) => leadPorts.some((lp) => portsConnect(ep, lp)));
+        if (e0Idx < 0) continue;
+        const e0 = exposed[e0Idx];
+        const e1 = exposed[1 - e0Idx];
+        if (headingDelta(e0.heading, e1.heading) > 2) continue;
+
+        const rad = (e0.heading * Math.PI) / 180;
+        const cross = Math.cos(rad) * (e1.y - e0.y) - Math.sin(rad) * (e1.x - e0.x);
+        const sign: 1 | -1 = cross >= 0 ? 1 : -1;
+        const other: 1 | -1 = sign === 1 ? -1 : 1;
+
+        const variants: Array<{ m2: number; jogFirst: 1 | -1; jogSecond: 1 | -1 }> = [
+          { m2: m + 5, jogFirst: sign, jogSecond: other },
+        ];
+        if (m >= 5) {
+          variants.push({ m2: m - 5, jogFirst: other, jogSecond: sign });
+        }
+
+        const kSteps = [...new Set([maxK, Math.floor((maxK + 5) / 2), 10, 7, 5])].filter(
+          (k) => k >= 5 && k <= maxK,
+        );
+        for (const v of variants) {
+          for (const k of kSteps) {
+            if (2 * k + (v.m2 - m) > availS + 5) continue;
+            const seq: SequenceStep[] = [];
+            pushStraights(seq, k + 5);
+            pushCurves(seq, 4, sign);
+            pushStraights(seq, v.m2);
+            pushCurves(seq, 4, sign);
+            pushStraights(seq, k - 5);
+            pushCurves(seq, 4, v.jogFirst);
+            pushCurves(seq, 4, v.jogSecond);
+            const placed = without.trySequence(e0, seq, 'sc', e1);
+            if (!placed || !placed.closedTarget || placed.state.nonSidingOpenPorts().length !== openTarget) {
+              continue;
+            }
+            const newCov = ctx.roomField ? roomCoverage(placed.state.parts, ctx.roomField, 68) : 0;
+            const gain = (newCov - baseCov) * 1000 + k * 6 + 10;
+            if (gain > bestGain && (!ctx.roomField || newCov > baseCov + 0.015)) {
+              bestGain = gain;
+              bestState = placed.state;
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+  return bestState;
+}
+
+export function waveStraightRuns(
+  state: TrackState,
+  ctx: SculptContext,
+  reserveCurves = 0,
+  maxWaves = 2,
+): TrackState {
+  let current = state;
+  const openTarget = state.nonSidingOpenPorts().length;
+  for (let i = 0; i < maxWaves; i += 1) {
+    if (current.remaining('curve-22') - reserveCurves < 16 || Date.now() >= ctx.deadline - 40) {
+      break;
+    }
+    const next = tryPureCurveWave(current, ctx, openTarget);
+    if (!next) {
+      break;
+    }
+    current = next;
+  }
+  return current;
+}
+
 function tryPureCurveWave(state: TrackState, ctx: SculptContext, openTarget: number): TrackState | null {
   const runs = colinearStraightRuns(state)
     .filter((r) => r.length >= 10)
@@ -1114,13 +1302,13 @@ function tryExpandToward(
       prefix: 'sc',
       waypoints: [target],
       minParts: span.length + 6,
-      targetParts: Math.max(span.length + 14, 24),
-      maxParts: 54,
+      targetParts: Math.max(span.length + 18, 28),
+      maxParts: 66,
       reserveStraights: reserveS,
       reserveCurves: reserveC,
-      beamWidth: 24,
-      maxDepth: 16,
-      deadline: Math.min(ctx.deadline - 20, Date.now() + 180),
+      beamWidth: 26,
+      maxDepth: 20,
+      deadline: Math.min(ctx.deadline - 20, Date.now() + 200),
       random: ctx.random,
       roomField: ctx.roomField,
     });
