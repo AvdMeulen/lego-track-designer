@@ -118,32 +118,88 @@
   pointer-events: none;
 }
 
-.note {
-  font-size: 4px;
-  fill: #5c534c;
+.mark {
   pointer-events: none;
 }
 
-.park {
-  fill: #2d7a3a;
+.mark-leader-halo {
+  stroke: #fffdf8;
+  stroke-width: 1.9;
+  stroke-linecap: round;
 }
 
-.reverse {
+.mark-anchor-halo,
+.mark-pill-halo {
+  fill: #fffdf8;
+}
+
+.mark-leader {
+  stroke: #5c534c;
+  stroke-width: 0.8;
+  stroke-linecap: round;
+}
+
+.mark-anchor {
+  fill: #5c534c;
+}
+
+.mark-pill {
+  fill: #5c534c;
+}
+
+.mark-text {
+  font-size: 4.1px;
+  font-weight: 700;
+  letter-spacing: 0.12px;
+  text-anchor: middle;
+  dominant-baseline: central;
+  fill: #ffffff;
+}
+
+.mark.park .mark-pill,
+.mark.park .mark-anchor {
+  fill: #1f7a3d;
+}
+
+.mark.park .mark-leader {
+  stroke: #1f7a3d;
+}
+
+.mark.reverse .mark-pill,
+.mark.reverse .mark-anchor {
   fill: #6b3fa0;
 }
 
-.flex {
-  fill: #e67a17;
+.mark.reverse .mark-leader {
+  stroke: #6b3fa0;
 }
 
-.open {
+.mark.flex .mark-pill,
+.mark.flex .mark-anchor {
+  fill: #c9640c;
+}
+
+.mark.flex .mark-leader {
+  stroke: #c9640c;
+}
+
+.mark.open .mark-pill,
+.mark.open .mark-anchor {
   fill: #c91a1a;
+}
+
+.mark.open .mark-leader {
+  stroke: #c91a1a;
 }
 
 .measure {
   font-size: 4.2px;
   font-weight: 700;
   fill: #5c534c;
+  stroke: #fffdf8;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  paint-order: stroke;
   text-anchor: middle;
   dominant-baseline: central;
   pointer-events: none;

@@ -1,5 +1,13 @@
 import { detectConnections, openPorts } from '../layout-engine/connections';
-import { distance } from '../layout-engine/geometry';
+import {
+  CURVE_ANGLE,
+  CURVE_RADIUS,
+  WorldPort,
+  curveEnd,
+  distance,
+  polygonCenter,
+  transformPolygon,
+} from '../layout-engine/geometry';
 import {
   GenerationPreferences,
   LayoutMark,
@@ -29,7 +37,7 @@ export function analyzeLayout(
   const opens = openPorts(parts, catalog);
   const parkingEnds = new Set(parkingSpots.map((spot) => spot.endInstanceId));
   const unfinished = opens.filter((port) => !parkingEnds.has(port.instanceId));
-  const marks = buildMarks(parts, parkingSpots, reverseOptions, unfinished);
+  const marks = buildMarks(parts, catalog, parkingSpots, reverseOptions, opens, unfinished);
   const score = {
     total: 0,
     parkingMatches: parkingSpots.length,
@@ -102,25 +110,45 @@ export function preferenceNotes(
   return notes;
 }
 
+function partCenter(part: PlacedPart, spec?: TrackPart): { x: number; y: number } {
+  if (!spec) {
+    return { x: part.x, y: part.y };
+  }
+  const local =
+    spec.category === 'curve'
+      ? curveEnd(CURVE_RADIUS, CURVE_ANGLE / 2)
+      : spec.category === 'double-crossover'
+        ? { x: 0, y: 8 }
+        : polygonCenter(spec.footprint);
+  return transformPolygon([local], part)[0];
+}
+
 function buildMarks(
   parts: PlacedPart[],
+  catalog: Record<string, TrackPart>,
   parking: ParkingSpot[],
   reverse: ReverseOption[],
-  unfinished: { x: number; y: number; instanceId: string }[],
+  opens: WorldPort[],
+  unfinished: WorldPort[],
 ): LayoutMark[] {
   const byId = Object.fromEntries(parts.map((part) => [part.instanceId, part]));
   const marks: LayoutMark[] = [];
 
   parking.forEach((spot, index) => {
     const part = byId[spot.endInstanceId];
-    if (part) {
-      marks.push({
-        kind: 'parking',
-        x: part.x,
-        y: part.y - 7,
-        text: `P${index + 1}`,
-      });
+    if (!part) {
+      return;
     }
+    const openPort = opens.find((port) => port.instanceId === spot.endInstanceId);
+    const anchor = openPort ?? partCenter(part, catalog[part.partId]);
+    marks.push({
+      kind: 'parking',
+      x: anchor.x,
+      y: anchor.y,
+      text: `P${index + 1}`,
+      ...(openPort ? { angle: openPort.heading } : {}),
+      partInstanceId: spot.endInstanceId,
+    });
   });
 
   for (const option of reverse) {
@@ -129,11 +157,13 @@ function buildMarks(
     }
     const part = byId[option.partIds[0]];
     if (part) {
+      const anchor = partCenter(part, catalog[part.partId]);
       marks.push({
         kind: 'reverse',
-        x: part.x,
-        y: part.y + 8,
+        x: anchor.x,
+        y: anchor.y,
         text: option.kind === 'wye' ? 'mark.wye' : 'mark.reverseLoop',
+        partInstanceId: part.instanceId,
       });
     }
   }
@@ -142,12 +172,36 @@ function buildMarks(
     if (part.partId !== 'flex-track') {
       continue;
     }
-    const point = part.flexPath?.[Math.floor((part.flexPath.length ?? 1) / 2)] ?? part;
-    marks.push({ kind: 'flex', x: point.x, y: point.y - 7, text: 'mark.flex' });
+    const path = part.flexPath;
+    const midIndex = path?.length ? Math.floor(path.length / 2) : -1;
+    const point = midIndex >= 0 && path ? path[midIndex] : partCenter(part, catalog[part.partId]);
+    let angle: number | undefined;
+    if (path && path.length >= 2) {
+      const prev = path[Math.max(0, midIndex - 1)];
+      const next = path[Math.min(path.length - 1, midIndex + 1)];
+      if (next.x !== prev.x || next.y !== prev.y) {
+        angle = (Math.atan2(next.y - prev.y, next.x - prev.x) * 180) / Math.PI - 90;
+      }
+    }
+    marks.push({
+      kind: 'flex',
+      x: point.x,
+      y: point.y,
+      text: 'mark.flex',
+      ...(angle !== undefined ? { angle } : {}),
+      partInstanceId: part.instanceId,
+    });
   }
 
   for (const port of unfinished) {
-    marks.push({ kind: 'unfinished', x: port.x, y: port.y - 6, text: 'mark.open' });
+    marks.push({
+      kind: 'unfinished',
+      x: port.x,
+      y: port.y,
+      text: 'mark.open',
+      angle: port.heading,
+      partInstanceId: port.instanceId,
+    });
   }
 
   return marks;

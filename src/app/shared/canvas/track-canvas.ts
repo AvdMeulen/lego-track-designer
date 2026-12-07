@@ -1,5 +1,6 @@
 import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { CatalogService } from '../../core/catalog/catalog.service';
+import { CITY_TRACKS_BY_ID } from '../../core/catalog/city-tracks';
 import {
   allFootprints,
   boundsOf,
@@ -17,9 +18,11 @@ import {
   transformPolygon,
 } from '../../core/layout-engine/geometry';
 import { closestPointOnSegment, distanceToSegment, floorBounds, segmentLength } from '../../core/floor-plan/space';
+import { I18nService } from '../../core/i18n/i18n.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { FloorPlan, formatLengthCm } from '../models/floor-plan';
 import { TrackLayout } from '../models/track';
+import { layoutMarks } from './mark-layout';
 
 @Component({
   selector: 'app-track-canvas',
@@ -29,6 +32,7 @@ import { TrackLayout } from '../models/track';
 })
 export class TrackCanvas {
   private readonly catalog = inject(CatalogService);
+  private readonly i18n = inject(I18nService);
 
   readonly layout = input.required<TrackLayout>();
   readonly floorPlan = input<FloorPlan | null>(null);
@@ -54,6 +58,14 @@ export class TrackCanvas {
       const spec = this.catalog.byId(part.partId);
       return allFootprints(spec).flatMap((polygon) => transformPolygon(polygon, part));
     });
+    for (const mark of this.drawnMarks()) {
+      const hw = mark.pillWidth / 2;
+      const hh = mark.pillHeight / 2;
+      points.push(
+        { x: mark.pillX - hw, y: mark.pillY - hh },
+        { x: mark.pillX + hw, y: mark.pillY + hh },
+      );
+    }
     const plan = this.floorPlan();
     const bounds = points.length
       ? boundsOf(points)
@@ -163,6 +175,18 @@ export class TrackCanvas {
       };
     }),
   );
+
+  readonly drawnMarks = computed(() => {
+    this.i18n.locale();
+    const centers = new Map(this.drawnParts().map((item) => [item.part.instanceId, item.center]));
+    return layoutMarks({
+      layout: this.layout(),
+      catalog: CITY_TRACKS_BY_ID,
+      partCenters: centers,
+      floorPlan: this.floorPlan(),
+      translate: (key) => this.i18n.t(key),
+    });
+  });
 
   fullViewBox(): string {
     const world = this.world();

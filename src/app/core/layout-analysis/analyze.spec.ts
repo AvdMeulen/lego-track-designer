@@ -13,7 +13,10 @@ describe('layout analysis', () => {
     const layout = parkingSidingFixture();
     expect(layout.parkingSpots.some((spot) => spot.clearLengthStuds >= 16)).toBeTrue();
     expect(layout.reverseOptions.some((option) => option.kind === 'dead-end')).toBeTrue();
-    expect(layout.marks.some((mark) => mark.kind === 'parking')).toBeTrue();
+    const parkMark = layout.marks.find((mark) => mark.kind === 'parking');
+    expect(parkMark).toBeTruthy();
+    expect(parkMark!.partInstanceId).toBe(layout.parkingSpots[0].endInstanceId);
+    expect(typeof parkMark!.angle).toBe('number');
   });
 
   it('hides parking when the builder asked for none', () => {

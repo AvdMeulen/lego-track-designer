@@ -78,6 +78,8 @@ export interface LayoutMark {
   x: number;
   y: number;
   text: string;
+  angle?: number;
+  partInstanceId?: string;
 }
 
 export interface LayoutScore {

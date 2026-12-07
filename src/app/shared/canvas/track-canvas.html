@@ -88,16 +88,61 @@
     </g>
   }
 
-  @for (mark of layout().marks; track mark.kind + mark.text + mark.x + mark.y) {
-    <text
-      class="note"
+  @for (mark of drawnMarks(); track mark.id) {
+    <g
+      class="mark"
       [class.park]="mark.kind === 'parking'"
       [class.reverse]="mark.kind === 'reverse'"
       [class.flex]="mark.kind === 'flex'"
       [class.open]="mark.kind === 'unfinished'"
-      [attr.x]="mark.x"
-      [attr.y]="mark.y"
-    >{{ mark.text | t }}</text>
+      [attr.data-mark]="mark.kind"
+    >
+      <line
+        class="mark-leader-halo"
+        [attr.x1]="mark.anchorX"
+        [attr.y1]="mark.anchorY"
+        [attr.x2]="mark.pillX"
+        [attr.y2]="mark.pillY"
+      />
+      <circle
+        class="mark-anchor-halo"
+        [attr.cx]="mark.anchorX"
+        [attr.cy]="mark.anchorY"
+        [attr.r]="mark.atTrackEnd ? 1.9 : 1.55"
+      />
+      <rect
+        class="mark-pill-halo"
+        [attr.x]="mark.pillX - mark.pillWidth / 2 - 0.7"
+        [attr.y]="mark.pillY - mark.pillHeight / 2 - 0.7"
+        [attr.width]="mark.pillWidth + 1.4"
+        [attr.height]="mark.pillHeight + 1.4"
+        [attr.rx]="mark.pillRadius + 0.7"
+        [attr.ry]="mark.pillRadius + 0.7"
+      />
+      <line
+        class="mark-leader"
+        [attr.x1]="mark.anchorX"
+        [attr.y1]="mark.anchorY"
+        [attr.x2]="mark.pillX"
+        [attr.y2]="mark.pillY"
+      />
+      <circle
+        class="mark-anchor"
+        [attr.cx]="mark.anchorX"
+        [attr.cy]="mark.anchorY"
+        [attr.r]="mark.atTrackEnd ? 1.35 : 1.05"
+      />
+      <rect
+        class="mark-pill"
+        [attr.x]="mark.pillX - mark.pillWidth / 2"
+        [attr.y]="mark.pillY - mark.pillHeight / 2"
+        [attr.width]="mark.pillWidth"
+        [attr.height]="mark.pillHeight"
+        [attr.rx]="mark.pillRadius"
+        [attr.ry]="mark.pillRadius"
+      />
+      <text class="mark-text" [attr.x]="mark.pillX" [attr.y]="mark.pillY">{{ mark.text }}</text>
+    </g>
   }
 
   @if (hoverMeasure(); as measure) {

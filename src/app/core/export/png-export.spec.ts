@@ -51,6 +51,9 @@ describe('png-export', () => {
         { instanceId: 'cv1', partId: 'curve-22', label: 3, x: -120, y: 120, rotation: 0 },
         { instanceId: 'st2', partId: 'straight-16', label: 4, x: 290, y: 400, rotation: 0 },
       ],
+      marks: [
+        { kind: 'parking', x: 306, y: 400, angle: 0, text: 'P1', partInstanceId: 'st2' },
+      ],
     });
     fixture.detectChanges();
 
@@ -95,6 +98,14 @@ describe('png-export', () => {
     expect(label.style.fontSize).toBe('3.4px');
     expect(label.style.textAnchor).toBe('middle');
     expect(label.style.dominantBaseline).toBe('central');
+
+    // Mark callout pill and white text keep their computed styles.
+    const markPill = prepared.querySelector('rect.mark-pill') as SVGElement;
+    expect(markPill).toBeTruthy();
+    expect(markPill.style.fill).toBe('rgb(31, 122, 61)');
+    const markText = prepared.querySelector('text.mark-text') as SVGElement;
+    expect(markText.style.fill).toBe('rgb(255, 255, 255)');
+    expect(markText.style.textAnchor).toBe('middle');
 
     // Rasterize to canvas and check real pixels (backdrop, floor, switch green).
     const canvas = await renderSvgToCanvas(svg, fullBox);
