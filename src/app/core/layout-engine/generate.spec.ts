@@ -649,4 +649,34 @@ describe('generateLayout', () => {
     expect(connectedGroupCount(second.parts, CITY_TRACKS_BY_ID)).toBe(1);
     expect(pose(first.parts)).not.toBe(pose(second.parts));
   });
+
+  it('builds a full closed station-yard layout even with targetParkingSpots=0 and a double-crossover', () => {
+    const plan = {
+      id: 'station-yard-room',
+      name: 'Room',
+      outer: {
+        id: 'outer',
+        points: [
+          { x: -163.6, y: 93.8 },
+          { x: 227.2, y: 93.8 },
+          { x: 227.2, y: 264.5 },
+          { x: 329.8, y: 264.5 },
+          { x: 329.8, y: 419.9 },
+          { x: -163.6, y: 419.9 },
+        ],
+      },
+      obstacles: [],
+    };
+    const items = [...LARGE, { partId: 'flex-track', quantity: 12 }];
+    const layout = generateLayout(
+      items,
+      { targetParkingSpots: 0, enabledStyles: ['station-yard'] },
+      { seed: 147, timeoutMs: 4000, floorPlan: plan },
+    );
+    expect(layout.style).toBe('station-yard');
+    expect(layout.score.routeBonus).toBeGreaterThan(0);
+    expect(layout.unfinishedPorts).toBe(0);
+    expect(layout.notes).not.toContain('note.gapTooLarge');
+    expect(layout.parts.length).toBeGreaterThanOrEqual(60);
+  });
 });

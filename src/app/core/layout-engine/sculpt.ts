@@ -482,7 +482,7 @@ export function spliceRouteSwitchPair(
             profile: compact ? 'direct' : ctx.random() < 0.65 ? 'curvy' : 'scenic',
             prefix: 'rte',
             waypoints: useWp ? [uncovered.cell] : [],
-            minParts: compact ? 2 : spacious ? 8 : 5,
+            minParts: spacious ? 8 : 6,
             targetParts: compact ? 8 : spacious ? 20 : 16,
             maxParts: 52,
             reserveStraights,

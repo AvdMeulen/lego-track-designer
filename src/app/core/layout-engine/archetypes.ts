@@ -1561,14 +1561,54 @@ export function buildStationYard(
           if (div2) yardDiverges.push(div2);
         }
       }
-    } else if ((inventory['double-crossover'] ?? 0) > 0 && curves >= 32) {
-      const seeded = placeAnchorPart(inventory, 'double-crossover', anchor, rot, 'xo', ctx);
+    } else if (swQueue.length >= 2 && straights >= 12) {
+      // No dead-end parking requested -> build a true double-platform station throat
+      // (sw1 -- 8..10 straight platform A -- sw2, plus parallel platform B between diverges)!
+      const seeded = placeAnchorPart(inventory, swQueue[0], anchor, rot, 'stsw', ctx);
       if (!seeded) {
         continue;
       }
-      state = seeded.state;
-      leftEnd = seeded.ports.find((p) => p.id === 'a')!;
-      rightEnd = seeded.ports.find((p) => p.id === 'b')!;
+      const stem1 = seeded.ports.find((p) => p.id === 'stem')!;
+      const through1 = seeded.ports.find((p) => p.id === 'through')!;
+      const div1 = seeded.ports.find((p) => p.id === 'diverge')!;
+      const platLen = straights >= 28 ? 8 : 6;
+      const platSeq: SequenceStep[] = [];
+      pushStraights(platSeq, platLen);
+      const plat = seeded.state.trySequence(through1, platSeq, 'st');
+      if (!plat) {
+        continue;
+      }
+      const sw2 = plat.state.attach(swQueue[1], 'through', plat.head, 'stsw');
+      if (!sw2) {
+        continue;
+      }
+      const stem2 = sw2.free.find((p) => p.id === 'stem');
+      const div2 = sw2.free.find((p) => p.id === 'diverge');
+      const liveDiv1 = plat.state.livePort(div1);
+      if (!stem2 || !div2 || !liveDiv1) {
+        continue;
+      }
+      // Connect parallel station platform B between div1 and div2
+      const parallelPlat = routeBetween(plat.state, liveDiv1, div2, {
+        profile: 'direct',
+        prefix: 'st',
+        minParts: platLen,
+        targetParts: platLen + 4,
+        maxParts: platLen + 14,
+        reserveStraights: 6,
+        reserveCurves: 16,
+        beamWidth: 22,
+        maxDepth: 14,
+        deadline: Math.min(ctx.deadline - 220, Date.now() + 140),
+        random: ctx.random,
+        roomField: ctx.roomField,
+      });
+      if (!parallelPlat) {
+        continue;
+      }
+      state = parallelPlat;
+      leftEnd = stem1;
+      rightEnd = stem2;
     } else {
       const seeded = placeAnchorPart(inventory, 'straight-16', anchor, rot, 'st', ctx);
       if (!seeded || seeded.ports.length < 2) {
@@ -1670,6 +1710,54 @@ export function buildStationYard(
     if (looped && looped.nonSidingOpenPorts().length === 0) {
       return finishArchetype(looped, ctx, { sculptRounds: 7 });
     }
+  }
+
+  // Strategy C (Guaranteed O(1) Station Circuit Fallback):
+  // Never fail to a broken point-to-point stub when a clean closed circuit fits in the room!
+  // Compare across spacious poses so we pick the widest room-spanning oval (never a tiny corner loop).
+  let bestFallback: TrackState | null = null;
+  let bestFallbackMetric = -Infinity;
+  for (const pose of poses.slice(0, 10)) {
+    const seeded = placeAnchorPart(inventory, 'straight-16', pose.anchor, pose.rot, 'st', ctx);
+    if (!seeded || seeded.ports.length < 2) {
+      continue;
+    }
+    const [tail, head] = seeded.ports;
+    for (const [w, d] of [
+      [14, 5],
+      [12, 4],
+      [10, 4],
+      [8, 3],
+      [6, 2],
+      [4, 1],
+      [2, 0],
+    ] as const) {
+      if (2 * w + 2 * d > straights) {
+        continue;
+      }
+      const seq: SequenceStep[] = [];
+      pushStraights(seq, w - 1);
+      pushCurves(seq, 4, 1);
+      pushStraights(seq, d);
+      pushCurves(seq, 4, 1);
+      pushStraights(seq, w);
+      pushCurves(seq, 4, 1);
+      pushStraights(seq, d);
+      pushCurves(seq, 4, 1);
+      const placed = seeded.state.trySequence(head, seq, 'st', tail);
+      if (placed && placed.closedTarget && placed.state.nonSidingOpenPorts().length === 0) {
+        const cov = ctx.roomField ? roomCoverage(placed.state.parts, ctx.roomField, 68) : 0;
+        const metric = cov * 450 + placed.state.parts.length;
+        if (metric > bestFallbackMetric) {
+          bestFallbackMetric = metric;
+          bestFallback = placed.state;
+        }
+        break;
+      }
+    }
+  }
+  if (bestFallback) {
+    return finishArchetype(bestFallback, ctx, { sculptRounds: 12 });
   }
 
   return null;
