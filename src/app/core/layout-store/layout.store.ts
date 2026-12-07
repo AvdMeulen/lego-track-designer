@@ -7,6 +7,7 @@ import {
   LAYOUT_STORAGE_KEY,
   TrackLayout,
   clampParkingSpots,
+  maxParkingSpots,
   switchCountOf,
 } from '../../shared/models/track';
 import { CITY_TRACKS_BY_ID } from '../catalog/city-tracks';
@@ -66,13 +67,31 @@ export class LayoutStore {
   );
 
   readonly parkingOptions = computed(() => {
-    const max = clampParkingSpots(2, switchCountOf(this.inventory.snapshot()));
-    return Array.from({ length: max + 1 }, (_, index) => index as 0 | 1 | 2);
+    const max = maxParkingSpots(switchCountOf(this.inventory.snapshot()));
+    return Array.from({ length: max + 1 }, (_, index) => index);
   });
 
-  readonly parkingHint = computed(
-    () => switchCountOf(this.inventory.snapshot()) === 2 && this.preferences().targetParkingSpots === 1,
+  readonly effectiveParkingTarget = computed(() =>
+    clampParkingSpots(this.preferences().targetParkingSpots, switchCountOf(this.inventory.snapshot())),
   );
+
+  readonly parkingHintKey = computed<string | null>(() => {
+    const switches = switchCountOf(this.inventory.snapshot());
+    const target = this.effectiveParkingTarget();
+    if (switches <= 0 || target <= 0) {
+      return null;
+    }
+    const remaining = switches - target;
+    if (switches >= 2 && remaining === 0) {
+      return 'designer.parkingAllSwitches';
+    }
+    if (remaining % 2 === 1) {
+      return switches === 2 ? 'designer.parkingTradeoff' : 'designer.parkingOddSwitch';
+    }
+    return null;
+  });
+
+  readonly parkingHint = computed(() => this.parkingHintKey() !== null);
 
   readonly usageSummary = computed(() => {
     const counts = new Map<string, number>();

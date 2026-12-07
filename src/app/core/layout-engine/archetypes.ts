@@ -138,10 +138,11 @@ function placeAnchorPart(
 
 function parkReserves(plan: TopologyPlan, inventory?: Record<string, number>): { s: number; c: number; sw: number } {
   const totalS = inventory?.['straight-16'] ?? 58;
-  // Keep enough straights for real train-length parking sidings (7-8 straights per spot on large collections).
+  // Keep enough straights for real train-length parking sidings (7-8 straights per spot on large collections),
+  // while never reserving more than ~55% of total straights when many parking spots are requested.
   const perSpotS = plan.parking > 0 ? Math.min(8, Math.max(4, Math.floor(totalS / (plan.parking * 3 + 2)))) : 4;
   return {
-    s: plan.parking * perSpotS,
+    s: Math.min(plan.parking * perSpotS, Math.floor(totalS * 0.55)),
     c: plan.parking,
     sw: plan.parking,
   };
@@ -1699,7 +1700,7 @@ export function buildStationYard(
       minParts: 24,
       targetParts: Math.min(82, Math.max(48, Math.floor((curves + straights) * 0.68))),
       maxParts: 96,
-      reserveStraights: Math.max(4, wantPark * 4),
+      reserveStraights: Math.min(Math.floor(straights * 0.5), Math.max(4, wantPark * 4)),
       reserveCurves: ctx.plan.crossovers > 0 ? 16 : 4,
       beamWidth: 28,
       maxDepth: 20,

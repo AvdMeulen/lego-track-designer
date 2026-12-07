@@ -3,7 +3,7 @@ import { AgentSceneId, parseAgentScene } from './agent-setup';
 export interface AgentQuery {
   generate: boolean;
   seed: number | null;
-  parking: 0 | 1 | 2 | null;
+  parking: number | null;
   scene: AgentSceneId | null;
 }
 
@@ -39,13 +39,13 @@ function parsePositiveInt(raw: string | null): number | null {
   return Math.floor(value);
 }
 
-function parseParking(raw: string | null): 0 | 1 | 2 | null {
+function parseParking(raw: string | null): number | null {
   if (raw == null || raw.trim() === '') {
     return null;
   }
   const value = Number(raw);
-  if (value === 0 || value === 1 || value === 2) {
-    return value;
+  if (!Number.isFinite(value) || value < 0 || !Number.isInteger(value)) {
+    return null;
   }
-  return null;
+  return value;
 }

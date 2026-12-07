@@ -22,11 +22,11 @@ export const LAYOUT_STYLE_META: Record<LayoutStyleId, LayoutStyleMeta> = {
     id: 'double-track',
     labelKey: 'style.double-track.name',
     hintKey: 'style.double-track.hint',
-    fitness: (inv) => {
+    fitness: (inv, prefs) => {
       const c = inv['curve-22'] ?? 0;
       const xo = inv['double-crossover'] ?? 0;
       const sw = switchesOf(inv);
-      if (c < 28 || (xo === 0 && sw < 2)) {
+      if (c < 28 || (xo === 0 && sw - prefs.targetParkingSpots < 2)) {
         return 0;
       }
       return xo > 0 ? 1.2 : 0.9;

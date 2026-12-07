@@ -77,7 +77,7 @@
       <div>
         <dt>{{ 'designer.statParking' | t }}</dt>
         <dd data-testid="stat-parking">
-          {{ store.layout().parkingSpots.length }}/{{ store.preferences().targetParkingSpots }}
+          {{ store.layout().parkingSpots.length }}/{{ store.effectiveParkingTarget() }}
         </dd>
       </div>
       <div>
@@ -110,14 +110,12 @@
 
     <label
       class="setting"
-      [attr.title]="
-        (store.parkingHint() ? 'designer.parkingTradeoff' : 'designer.parkingSpotsHint') | t
-      "
+      [attr.title]="(store.parkingHintKey() ?? 'designer.parkingSpotsHint') | t"
     >
       {{ 'designer.parkingSpots' | t }}
       <select
         data-testid="parking"
-        [ngModel]="store.preferences().targetParkingSpots"
+        [ngModel]="store.effectiveParkingTarget()"
         (ngModelChange)="setParking('' + $event)"
       >
         @for (count of store.parkingOptions(); track count) {
@@ -125,6 +123,9 @@
         }
       </select>
     </label>
+    @if (store.parkingHintKey(); as hintKey) {
+      <p class="parking-hint" data-testid="parking-hint">{{ hintKey | t }}</p>
+    }
 
     <div class="styles-section" [attr.title]="'designer.stylesHint' | t">
       <div class="styles-head">

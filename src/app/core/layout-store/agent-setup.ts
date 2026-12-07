@@ -11,7 +11,7 @@ export interface AgentSetupInput {
   inventory?: Record<string, number> | InventoryItem[];
   floorPlan?: unknown;
   snapshot?: unknown;
-  parking?: 0 | 1 | 2;
+  parking?: number;
 }
 
 export interface AgentGenerateOptions extends AgentSetupInput {
@@ -21,7 +21,7 @@ export interface AgentGenerateOptions extends AgentSetupInput {
 export interface AppliedAgentSetup {
   inventory?: InventoryItem[];
   floorPlan?: FloorPlan;
-  parking?: 0 | 1 | 2;
+  parking?: number;
 }
 
 export function parseAgentScene(raw: string | null): AgentSceneId | null {

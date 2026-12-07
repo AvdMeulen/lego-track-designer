@@ -78,7 +78,7 @@ export class Designer {
 
   setParking(value: string): void {
     const parsed = Number(value);
-    const target = parsed >= 2 ? 2 : parsed >= 1 ? 1 : 0;
+    const target = Number.isFinite(parsed) ? Math.max(0, Math.floor(parsed)) : 0;
     this.store.updatePreferences({ targetParkingSpots: target });
   }
 

@@ -103,6 +103,34 @@ describe('Designer', () => {
     expect(store.preferences().enabledStyles).toBeUndefined();
     expect(serpChip.getAttribute('aria-pressed')).toBe('true');
   });
+
+  it('matches parking options to the switch count and shows trade-off hints', () => {
+    const store = TestBed.inject(LayoutStore);
+    store.applySetup({
+      inventory: { 'straight-16': 24, 'curve-22': 32, 'switch-left': 2, 'switch-right': 2 },
+    });
+    fixture.detectChanges();
+
+    const options = fixture.nativeElement.querySelectorAll('[data-testid="parking"] option') as NodeListOf<HTMLOptionElement>;
+    expect(options.length).toBe(5);
+    expect([...options].map((opt) => opt.textContent?.trim())).toEqual(['0', '1', '2', '3', '4']);
+    expect(fixture.nativeElement.querySelector('[data-testid="parking-hint"]')).toBeFalsy();
+
+    store.updatePreferences({ targetParkingSpots: 3 });
+    fixture.detectChanges();
+    expect(store.parkingHintKey()).toBe('designer.parkingOddSwitch');
+    expect(fixture.nativeElement.querySelector('[data-testid="parking-hint"]')?.textContent).toContain('spare switch');
+
+    store.updatePreferences({ targetParkingSpots: 4 });
+    fixture.detectChanges();
+    expect(store.parkingHintKey()).toBe('designer.parkingAllSwitches');
+    expect(fixture.nativeElement.querySelector('[data-testid="parking-hint"]')?.textContent).toContain('All switches');
+
+    store.updatePreferences({ targetParkingSpots: 2 });
+    fixture.detectChanges();
+    expect(store.parkingHintKey()).toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-testid="parking-hint"]')).toBeFalsy();
+  });
 });
 
 describe('Designer query params', () => {

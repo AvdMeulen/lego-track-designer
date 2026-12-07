@@ -22,7 +22,7 @@ export interface AgentLayoutReport {
   version: string;
   status: AgentRunStatus;
   seed: number;
-  parkingTarget: 0 | 1 | 2;
+  parkingTarget: number;
   parkingFound: number;
   unfinishedPorts: number;
   loop: boolean;

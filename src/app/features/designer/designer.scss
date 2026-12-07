@@ -192,6 +192,13 @@ button {
   background: var(--color-surface);
 }
 
+.parking-hint {
+  margin: -0.35rem 0 0.55rem;
+  font-size: 0.72rem;
+  line-height: 1.3;
+  color: var(--color-muted);
+}
+
 .styles-section {
   margin: 0 0 0.55rem;
 }

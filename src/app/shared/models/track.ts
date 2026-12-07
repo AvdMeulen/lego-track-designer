@@ -112,7 +112,7 @@ export const ALL_LAYOUT_STYLES: readonly LayoutStyleId[] = [
 ];
 
 export interface GenerationPreferences {
-  targetParkingSpots: 0 | 1 | 2;
+  targetParkingSpots: number;
   /** Styles allowed during generation. Undefined or full list means all styles ("Surprise me"). */
   enabledStyles?: LayoutStyleId[];
 }
@@ -135,17 +135,19 @@ export const DEFAULT_PREFERENCES: GenerationPreferences = {
   targetParkingSpots: 0,
 };
 
-export function maxParkingSpots(switchCount: number): 0 | 1 | 2 {
-  if (switchCount <= 0) {
+export function maxParkingSpots(switchCount: number): number {
+  if (!Number.isFinite(switchCount) || switchCount <= 0) {
     return 0;
   }
-  return switchCount === 1 ? 1 : 2;
+  return Math.floor(switchCount);
 }
 
-export function clampParkingSpots(target: number, switchCount: number): 0 | 1 | 2 {
+export function clampParkingSpots(target: number, switchCount: number): number {
+  if (!Number.isFinite(target)) {
+    return 0;
+  }
   const max = maxParkingSpots(switchCount);
-  const spots = Math.min(Math.max(0, Math.floor(target)), max);
-  return spots >= 2 ? 2 : spots >= 1 ? 1 : 0;
+  return Math.min(Math.max(0, Math.floor(target)), max);
 }
 
 export function switchCountOf(items: { partId: string; quantity: number }[]): number {
@@ -170,7 +172,7 @@ export function activeStylesOf(prefs?: GenerationPreferences): LayoutStyleId[] {
   return prefs?.enabledStyles?.length ? [...prefs.enabledStyles] : [...ALL_LAYOUT_STYLES];
 }
 
-export function normalizePreferences(raw?: unknown, switchCount = 2): GenerationPreferences {
+export function normalizePreferences(raw?: unknown, switchCount = Number.MAX_SAFE_INTEGER): GenerationPreferences {
   const spots =
     raw && typeof raw === 'object' && 'targetParkingSpots' in raw
       ? Number((raw as { targetParkingSpots: unknown }).targetParkingSpots)

@@ -90,7 +90,11 @@ export const TRANSLATIONS: Record<Locale, Record<string, string>> = {
     'designer.parkingSpotsHint': 'Sidings from a switch where a train can stop.',
     'designer.parking2plus': '2+',
     'designer.parkingTradeoff':
-      'With two switches, one parking spot means a reversing loop instead of a second round trip.',
+      'With two switches, one parking spot leaves the second switch unused instead of forming a second route.',
+    'designer.parkingOddSwitch':
+      'One spare switch cannot close an extra route and will remain unused.',
+    'designer.parkingAllSwitches':
+      'All switches are used for parking; none remain for passing loops or extra routes.',
     'designer.parkingItem': 'Parking {n} · {studs} studs',
     'designer.unused': 'Unused',
     'designer.pieceList': 'Pieces',
@@ -258,7 +262,11 @@ export const TRANSLATIONS: Record<Locale, Record<string, string>> = {
     'designer.parkingSpotsHint': 'Zijsporen vanaf een wissel waar een trein kan stoppen.',
     'designer.parking2plus': '2+',
     'designer.parkingTradeoff':
-      'Met twee wissels betekent 1 parkeerplaats een keerlus in plaats van een tweede rondje.',
+      'Met twee wissels blijft bij 1 parkeerplaats de tweede wissel ongebruikt in plaats van een tweede route.',
+    'designer.parkingOddSwitch':
+      'Er blijft 1 wissel over die geen extra route kan sluiten en ongebruikt blijft.',
+    'designer.parkingAllSwitches':
+      'Alle wissels worden gebruikt voor parkeerplaatsen; er blijven geen wissels over voor inhaalsporen of extra routes.',
     'designer.parkingItem': 'Parkeren {n} · {studs} noppen',
     'designer.unused': 'Niet gebruikt',
     'designer.pieceList': 'Stukken',

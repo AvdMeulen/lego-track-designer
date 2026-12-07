@@ -1,6 +1,6 @@
 import { GenerationPreferences } from '../../shared/models/track';
 
-export type ParkingCount = 0 | 1 | 2;
+export type ParkingCount = number;
 
 export interface TopologyPlan {
   parking: ParkingCount;
@@ -16,16 +16,18 @@ export function switchCountOf(inventory: Record<string, number>): number {
 }
 
 export function maxParkingSpots(switchCount: number): ParkingCount {
-  if (switchCount <= 0) {
+  if (!Number.isFinite(switchCount) || switchCount <= 0) {
     return 0;
   }
-  return switchCount === 1 ? 1 : 2;
+  return Math.floor(switchCount);
 }
 
 export function clampParking(target: number, switchCount: number): ParkingCount {
+  if (!Number.isFinite(target)) {
+    return 0;
+  }
   const max = maxParkingSpots(switchCount);
-  const spots = Math.min(Math.max(0, Math.floor(target)), max);
-  return spots >= 2 ? 2 : spots >= 1 ? 1 : 0;
+  return Math.min(Math.max(0, Math.floor(target)), max);
 }
 
 export function planTopology(
