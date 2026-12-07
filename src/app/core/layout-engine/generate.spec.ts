@@ -4,7 +4,7 @@ import { placementHitsRoom } from '../floor-plan/space';
 import { cmToStuds, defaultFloorPlan } from '../../shared/models/floor-plan';
 import { connectedGroupCount, openPorts } from './connections';
 import { headingDelta } from './geometry';
-import { rectangleEnvelopePenalty, shortSwitchBypassPenalty } from './score';
+import { hasPartOverlaps, rectangleEnvelopePenalty, shortSwitchBypassPenalty } from './score';
 
 const LARGE = [
   { partId: 'straight-16', quantity: 58 },
@@ -678,5 +678,35 @@ describe('generateLayout', () => {
     expect(layout.unfinishedPorts).toBe(0);
     expect(layout.notes).not.toContain('note.gapTooLarge');
     expect(layout.parts.length).toBeGreaterThanOrEqual(60);
+    expect(hasPartOverlaps(layout)).toBeFalse();
+  });
+
+  it('never routes intermediate loop pieces across the closing target switch (seed 159)', () => {
+    const plan = {
+      id: 'station-yard-room',
+      name: 'Room',
+      outer: {
+        id: 'outer',
+        points: [
+          { x: -163.59716033935547, y: 93.78515914767303 },
+          { x: 227.20542907714844, y: 93.78515914767303 },
+          { x: 227.20542907714844, y: 264.5173034667969 },
+          { x: 329.78912353515625, y: 264.5173034667969 },
+          { x: 329.78912353515625, y: 419.9417419433594 },
+          { x: -163.59716033935547, y: 419.9417419433594 },
+        ],
+      },
+      obstacles: [],
+    };
+    const items = [...LARGE, { partId: 'flex-track', quantity: 12 }];
+    const layout = generateLayout(
+      items,
+      { targetParkingSpots: 4, enabledStyles: ['station-yard'] },
+      { seed: 159, timeoutMs: 4000, floorPlan: plan },
+    );
+    expect(layout.style).toBe('station-yard');
+    expect(layout.unfinishedPorts).toBe(0);
+    expect(layout.parkingSpots.length).toBe(4);
+    expect(hasPartOverlaps(layout)).toBeFalse();
   });
 });

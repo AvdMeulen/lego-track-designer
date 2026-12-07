@@ -16,7 +16,7 @@ import {
 import { openPorts, remainingInventory, unusedItems } from './connections';
 import { approachThenFlex, closeWithFlex } from './flex-closer';
 import { inventoryMap, rng } from './place';
-import { layoutIsValid, scoreLayout } from './score';
+import { hasPartOverlaps, layoutIsValid, scoreLayout } from './score';
 import { buildRoomField, coveredZoneCount, roomCoverage, RoomField } from './state';
 import { selectStylesForSeed } from './styles';
 import { planTopology } from './topology';
@@ -306,9 +306,11 @@ function pickBest(
   if (candidates.length === 0) {
     return finalize([], inventory, prefs, 'layout.couldNotPlace');
   }
-  const usable = fifteenCurves
+  const usableRaw = fifteenCurves
     ? candidates.filter((c) => c.layout.score.routeBonus === 0)
     : candidates;
+  const noOverlap = usableRaw.filter((c) => !hasPartOverlaps(c.layout));
+  const usable = noOverlap.length ? noOverlap : usableRaw;
   const looped = usable.filter((c) => c.layout.score.routeBonus > 0);
   const closedWell = looped.filter((c) => c.layout.unfinishedPorts === 0);
   const parked = closedWell.filter((c) => c.layout.parkingSpots.length === targetParking);

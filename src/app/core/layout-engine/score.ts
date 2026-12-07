@@ -1,6 +1,6 @@
 import { GenerationPreferences, PlacedPart, TrackLayout } from '../../shared/models/track';
 import { CITY_TRACKS_BY_ID } from '../catalog/city-tracks';
-import { headingDelta, normalizeHeading } from './geometry';
+import { allFootprints, boundsOf, headingDelta, normalizeHeading, polygonsOverlap, transformPolygon } from './geometry';
 import { coveredZoneCount, roomCoverage, RoomField } from './state';
 
 function unusedRigidCount(layout: TrackLayout): number {
@@ -419,8 +419,59 @@ export function scoreLayout(
   );
 }
 
+/** True when any two non-connected rigid track parts physically overlap. */
+export function hasPartOverlaps(layout: TrackLayout): boolean {
+  const connected = new Set<string>();
+  for (const conn of layout.connections) {
+    connected.add(`${conn.fromInstanceId}|${conn.toInstanceId}`);
+    connected.add(`${conn.toInstanceId}|${conn.fromInstanceId}`);
+  }
+  const items: Array<{
+    id: string;
+    polys: ReturnType<typeof transformPolygon>[];
+    box: ReturnType<typeof boundsOf>;
+  }> = [];
+  for (const part of layout.parts) {
+    if (part.flexPath?.length) {
+      continue;
+    }
+    const spec = CITY_TRACKS_BY_ID[part.partId];
+    if (!spec) {
+      continue;
+    }
+    const polys = allFootprints(spec).map((fp) => transformPolygon(fp, part));
+    const box = boundsOf(polys.flat());
+    items.push({ id: part.instanceId, polys, box });
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    const a = items[i];
+    for (let j = i + 1; j < items.length; j += 1) {
+      const b = items[j];
+      if (connected.has(`${a.id}|${b.id}`)) {
+        continue;
+      }
+      if (
+        a.box.maxX < b.box.minX ||
+        b.box.maxX < a.box.minX ||
+        a.box.maxY < b.box.minY ||
+        b.box.maxY < a.box.minY
+      ) {
+        continue;
+      }
+      for (const pa of a.polys) {
+        for (const pb of b.polys) {
+          if (polygonsOverlap(pa, pb)) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
 export function layoutIsValid(layout: TrackLayout, inventory: Record<string, number>): boolean {
-  if (layout.unfinishedPorts > 0) {
+  if (layout.unfinishedPorts > 0 || hasPartOverlaps(layout)) {
     return false;
   }
   const specialsInStock =

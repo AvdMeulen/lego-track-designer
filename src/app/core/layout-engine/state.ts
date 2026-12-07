@@ -273,9 +273,6 @@ export class TrackState {
       ...pose,
     };
     const ignore = new Set<string>([target.instanceId]);
-    for (const n of this.neighborsOf(target.instanceId)) {
-      ignore.add(n);
-    }
     if (extraIgnore) {
       for (const id of extraIgnore) {
         ignore.add(id);
@@ -287,9 +284,6 @@ export class TrackState {
       for (const open of this.openPorts.values()) {
         if (portsConnect(cp, open)) {
           ignore.add(open.instanceId);
-          for (const n of this.neighborsOf(open.instanceId)) {
-            ignore.add(n);
-          }
         }
       }
     }
@@ -312,14 +306,15 @@ export class TrackState {
     if (!head) {
       return null;
     }
-    const extraIgnore = targetToClose ? [targetToClose.instanceId] : [];
     for (const step of sequence) {
       const spec = next.catalog[step.partId];
       if (!spec) {
         return null;
       }
       const localPort = step.portId ?? spec.ports[0].id;
-      const placed = next.attach(step.partId, localPort, head, prefix, extraIgnore);
+      // Do NOT blindly ignore targetToClose on intermediate steps — attach() automatically
+      // ignores targetToClose on the exact step whose port actually snaps to it.
+      const placed = next.attach(step.partId, localPort, head, prefix);
       if (!placed) {
         return null;
       }
